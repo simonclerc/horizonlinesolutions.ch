@@ -1,23 +1,2135 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Horizon Line Solutions</title>
-<meta name="description" content="Horizon Line Solutions">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<script>
+/* The films of the page: fetched whole, each once, and kept. Once its film is here a step never waits for the network, and on the next visit
+   the films come from the browser itself. This runs before anything else on the page, so that they are on their way at once.
+   Each film exists in two sizes: large (v/h/, 1920 x 1080) for the screens that can show it, small (v/, 1280 x 720) for the phones and for the
+   slow connections. The time the visitor spends watching the logo, reading or waiting is used to bring the large ones, in the order he will need
+   them. A film comes small first only when the large one would be late: the pace of the connection is measured all along, and the time left
+   before each film is needed is known, near enough, from the step the visitor is on
+   and from how fast he goes. The large one then follows and takes its place. */
+window.hlsFilms = (function () {
+  'use strict';
+  var SIZE = {"F6":[1409,3037],"F6r":[1434,3090],"FA":[2905,6175],"FAr":[2937,6220],"FB":[2290,4876],"FBr":[2266,4811],"L1":[2887,6995],"L5":[1785,4049],"LC":[3619,7912],"T0":[1062,2585],"T0r":[1024,2475]}, MARK = '9c8979f0';                       // KB of each film (small, large); changes with the films (both are written by stamp.py when the page is built)
+  var FLY = { T0: 4.6, FA: 4.2, FB: 3.2, F6: 2.6 }, STAY = [5.5, 2.2, 2.2, 2.2, 2.2, 3, 4, 60];   // s: how long the flights last; how long a quick visitor stays on each step (on the first one: from the opening of the page)
+  var ALL = ['T0', 'L1', 'FA', 'LC', 'FB', 'L5', 'F6', 'T0r', 'FAr', 'FBr', 'F6r'], BACK = ['', 'T0r', 'FAr', '', '', 'FBr', 'F6r', ''], GOOD = 12000, FAST = 40000;   // kbit/s: a connection that keeps ahead of the visitor; one where films are so short that two may come together
+  var net = navigator.connection || {}, api = {}, url = {}, wait = {}, going = {}, lost = {}, wish = {}, kept = {}, store = null, open = false;
+  var step = 0, came = 0, haste = 1, busy = 0, rate = 0, seen = [], heap = 0;
+  var now = function () { return performance.now(); }, pause = function (ms) { return new Promise(function (res) { setTimeout(res, ms); }); };
+  var path = function (n, l) { return (l ? 'v/h/' : 'v/') + n + '.mp4'; };
+  var fine = !net.saveData && !(net.effectiveType && net.effectiveType !== '4g');
+  var big = fine && Math.max(window.innerWidth, window.innerHeight * 16 / 9) * (window.devicePixelRatio || 1) > 1440 && Math.min(window.innerWidth, window.innerHeight) >= 560;
+  // the size a film would be shown in right now: 1 large, 0 small, -1 it is not here
+  var best = api.best = function (n) { var l = !!url[path(n, 1)], m = !!url[path(n, 0)]; return big ? (l ? 1 : m ? 0 : -1) : (m ? 0 : l ? 1 : -1); };
+  var here = api.here = function (n) { return best(n) >= 0 || !!lost[path(n, 0)]; };     // (lost: it could not be fetched; the player tries the plain address)
+  var safe = function (n) { return !!wait[path(n, 0)] || big && !!wait[path(n, 1)]; };    // here or on its way
+  api.src = function (n) { var b = best(n); return b < 0 ? path(n, 0) : url[path(n, b)]; };
+  // the pace of the connection over the last three seconds of loading, kbit/s
+  var tally = function (b) {
+    var t = now(), w; seen.push([t, b]); heap += b;
+    while (seen.length > 2 && t - seen[0][0] > 3000) heap -= seen.shift()[1];
+    w = t - seen[0][0]; if (w > 200) rate = (heap - seen[0][1]) * 8 / w;
+  };
+  var whole = function (g) { return function (r) {
+    if (!r.ok) throw new Error(String(r.status));
+    if (!r.body || !r.body.getReader) return r.blob();
+    var rd = r.body.getReader(), parts = [], next = function () { return rd.read().then(function (x) {
+      if (x.done) return new Blob(parts, { type: 'video/mp4' });
+      parts.push(x.value); g.left = Math.max(1, g.left - x.value.length / 1000); tally(x.value.length); return next();
+    }); };
+    return next();
+  }; };
+  // what has come stays in the browser for the next visit (the large one instead of the small one)
+  var keep = function (n, l, b) {
+    var p = path(n, l), m = path(n, 0);
+    if (!store || kept[p] || (!l && kept[path(n, 1)])) return;
+    store.put(p, new Response(b, { headers: { 'content-type': 'video/mp4' } })).then(function () { kept[p] = true; if (l && kept[m]) { kept[m] = false; return store.delete(m); } }).catch(function () { /* no room: next time it comes from the network again */ });
+  };
+  var bring = function (n, l) {
+    var p = path(n, l), tries = 0, g;
+    if (wait[p]) return wait[p];
+    if (!busy++) { seen = []; heap = 0; }
+    g = going[p] = { n: n, l: l, left: kept[p] ? 0 : SIZE[n][l], since: now(), off: null, ctl: window.AbortController ? new AbortController() : null };
+    var get = function () {
+      g.left = SIZE[n][l];
+      return fetch(p, { priority: l ? 'low' : 'high', signal: g.ctl ? g.ctl.signal : undefined }).then(whole(g)).catch(function (e) { if (g.off || ++tries > 2) throw e; return pause(1000 * tries).then(get); });
+    };
+    return (wait[p] = (kept[p] ? store.match(p).then(function (r) { return r.blob(); }).catch(function () { kept[p] = false; return get(); }) : get()).then(function (b) {
+      if (!rate && !kept[p]) rate = b.size * 8 / (now() - g.since);
+      url[p] = URL.createObjectURL(b); keep(n, l, b);
+    }).catch(function () { if (g.off) delete wait[p]; else lost[p] = true; }).then(function () {
+      busy--; delete going[p];
+      if (here(n)) (wish[n] || []).splice(0).forEach(function (f) { f(); });
+      if (api.fresh && url[p]) api.fresh(n);
+      more();
+    }));
+  };
+  var drop = function (g) { if (!g.ctl) return; g.off = true; g.ctl.abort(); };
+  // the films of the way ahead, in order, each with the time left before it is needed (s)
+  var ahead = function () {
+    var k = step, w = Math.max(0, (came - now()) / 1000), t = w + Math.max(0.2, STAY[k] * haste - Math.max(0, now() - came) / 1000), a = [];
+    if (k > 0 && k < 6) a.push([k === 1 ? 'L1' : k === 5 ? 'L5' : 'LC', w]);
+    while (k < 6) {
+      if (k === 0) { a.push(['T0', t], ['L1', t + 4]); t += FLY.T0; k = 1; }
+      else if (k === 1) { a.push(['FA', t], ['LC', t + 3.7]); t += FLY.FA; k = 2; }
+      else if (k < 4) { t += 2.1; k++; }
+      else if (k === 4) { a.push(['FB', t], ['L5', t + 2.7]); t += FLY.FB; k = 5; }
+      else { a.push(['F6', t]); k = 6; }
+      t += STAY[k] * haste;
+    }
+    return a;
+  };
+  // what comes next. It is decided again each time a film has come and each time the visitor moves on.
+  var more = function () {
+    if (!open) return;
+    var P = rate / 8, A = ahead(), sum = 0, q = [], late = [], p, g, slow = rate < GOOD, room = rate < FAST ? 1 : 2;
+    var need = {}; A.forEach(function (x) { if (!(x[0] in need)) need[x[0]] = x[1]; });
+    for (p in going) {                                         // a large film on its way that will be late, when the small one would not be (or less): the small one
+      g = going[p];
+      if (g.l && !wait[path(g.n, 0)] && g.n in need && g.left > P * need[g.n] && SIZE[g.n][0] < g.left * 0.75) drop(g); else sum += g.left;
+    }
+    // is there time for the films from j on, at least in the small size, if a KB come before them?
+    var fits = function (a, j) { for (; j < A.length; j++) if (!safe(A[j][0])) { a += SIZE[A[j][0]][0]; if (a > P * A[j][1]) return false; } return true; };
+    A.forEach(function (x, i) {
+      var n = x[0], L = SIZE[n][1], ok = safe(n);
+      if (big && wait[path(n, 1)] || !big && ok) return;
+      if (big && fits(sum + L, i + 1) && (sum + L <= P * x[1] || ok && n.charAt(0) === 'L')) { q.push([n, 1]); sum += L; }      // in time; or it is a loop: it can still get sharper once it is on screen
+      else { if (!ok) { q.push([n, 0]); sum += SIZE[n][0]; } if (big) late.push([n, 1]); }
+    });
+    if (BACK[step] && slow && !safe(BACK[step])) q.push([BACK[step], 0]);
+    q = q.concat(late);
+    ALL.forEach(function (n) { q.push([n, big ? 1 : 0]); });
+    if (net.saveData) q = q.slice(0, 3);
+    ALL.forEach(function (n) { var l = big && kept[path(n, 1)] ? 1 : 0; if (kept[path(n, l)] && !wait[path(n, l)] && busy < 4) bring(n, l); });    // those that the browser has kept cost nothing
+    q.some(function (x) { if (busy >= room) return true; if (!wait[path(x[0], x[1])]) bring(x[0], x[1]); });
+  };
+  // it is needed now: in whichever size will be here first; the others give way
+  api.load = function (n) {
+    if (here(n)) return Promise.resolve();
+    var g = going[path(n, 1)], p;
+    if (g && !wait[path(n, 0)] && (!g.ctl || SIZE[n][0] >= g.left * 0.75)) return wait[path(n, 1)].then(function () { return here(n) ? 0 : api.load(n); });
+    for (p in going) if (going[p].l && going[p].left > SIZE[going[p].n][1] * 0.4) drop(going[p]);
+    return bring(n, 0);
+  };
+  api.small = function (n) { return bring(n, 0); };
+  api.when = function (n) { return here(n) ? Promise.resolve() : new Promise(function (res) { (wish[n] = wish[n] || []).push(res); }); };   // when its turn has come
+  api.at = function (k, by) {                      // the visitor sets off for step k, by this film (none: he is there; '': between two services)
+    if (k !== step && now() > came) haste = 0.4 * haste + 0.6 * Math.min(1, Math.max(0.25, (now() - came) / 1000 / STAY[step]));   // he goes faster than was thought: so will he on the next steps
+    step = k; came = now() + 1000 * (by === undefined ? 0 : FLY[by.replace('r', '')] || 2.1); more();
+  };
+  api.large = function (on) { if (on !== undefined) { big = on && fine; more(); } return big; };
+  api.state = function () { var o = {}; ALL.forEach(function (n) { o[n] = [0, 1].map(function (l) { var p = path(n, l); return url[p] ? 'sL'.charAt(l) : going[p] ? '…' : '-'; }).join(''); }); return { big: big, step: step, rate: Math.round(rate), kept: Object.keys(kept).filter(function (p) { return kept[p]; }).length, films: o }; };
+  var begin = function () { if (!open) { open = true; more(); } };
+  try {
+    var NAME = 'hls-films-' + MARK;
+    caches.open(NAME).then(function (c) { store = c; return c.keys(); }).then(function (l) { l.forEach(function (r) { var m = /v\/(h\/)?\w+\.mp4$/.exec(r.url); if (m) kept[m[0]] = true; }); }).catch(function () { /* nothing is kept then */ }).then(begin);
+    caches.keys().then(function (l) { l.forEach(function (k) { if (k.indexOf('hls-films-') === 0 && k !== NAME) caches.delete(k); }); }).catch(function () { /* the old ones stay */ });
+  } catch (e) { begin(); }
+  setTimeout(begin, 500);                         // a browser that is slow to answer does not hold the films back
+  return api;
+})();
+</script>
+<meta name="color-scheme" content="dark">
+<title>Horizon Line Solutions | Apps &amp; websites</title>
+<meta name="description" content="Horizon Line Solutions designs and builds mobile apps, websites and web tools in Switzerland. We bend complexity into clarity.">
+<link rel="canonical" href="https://horizonlinesolutions.ch/">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Horizon Line Solutions">
 <meta property="og:title" content="Horizon Line Solutions">
+<meta property="og:description" content="Mobile apps, websites and web tools. We bend complexity into clarity.">
 <meta property="og:url" content="https://horizonlinesolutions.ch/">
-<meta property="og:image" content="https://horizonlinesolutions.ch/logo.png">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:image" content="https://horizonlinesolutions.ch/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A black hole surrounded by golden light, above the name Horizon Line Solutions">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Horizon Line Solutions","url":"https://horizonlinesolutions.ch/","logo":"https://horizonlinesolutions.ch/icon-512.png","description":"Horizon Line Solutions designs and builds mobile apps, websites and web tools in Switzerland. We bend complexity into clarity.","areaServed":"CH"}</script>
 <style>
-:root{color-scheme:dark}
-html,body{height:100%;margin:0}
-body{background:#000;display:grid;place-items:center}
-h1{margin:0}
-img{display:block;width:min(900px,calc(100vw - 32px));height:auto}
+@font-face{font-family:'Cormorant Garamond';font-weight:300;font-style:normal;font-display:swap;src:url(f/cormorant-garamond-latin-300-normal.woff2) format('woff2')}
+@font-face{font-family:'Cormorant Garamond';font-weight:400;font-style:normal;font-display:swap;src:url(f/cormorant-garamond-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Cormorant Garamond';font-weight:300;font-style:italic;font-display:swap;src:url(f/cormorant-garamond-latin-300-italic.woff2) format('woff2')}
+@font-face{font-family:'Cormorant Garamond';font-weight:400;font-style:italic;font-display:swap;src:url(f/cormorant-garamond-latin-400-italic.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:400;font-style:normal;font-display:swap;src:url(f/inter-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:500;font-style:normal;font-display:swap;src:url(f/inter-latin-500-normal.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:600;font-style:normal;font-display:swap;src:url(f/inter-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'JetBrains Mono';font-weight:400;font-style:normal;font-display:swap;src:url(f/jetbrains-mono-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Special Elite';font-weight:400;font-style:normal;font-display:swap;src:url(f/special-elite-latin-400-normal.woff2) format('woff2')}
+</style>
+<style>
+/* One screen, no page scroll: a film frame (16:9, as wide as the window) with the texts laid over it. Each scroll plays one clip. */
+:root{--ink:#F4F1EA;--soft:#CFC8BC;--mute:#B9B2A6;--gold:#E8B270;--out:cubic-bezier(0.23,1,0.32,1);--inout:cubic-bezier(0.77,0,0.175,1);--serif:'Cormorant Garamond',Georgia,serif;--mono:'Special Elite','Courier New',monospace;--term:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}
+html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;overscroll-behavior:none}
+html,body{height:100%;margin:0;background:#000;overflow:hidden}
+body{color:var(--ink);font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif}
+a{color:#E9E3D8;text-decoration:none;touch-action:manipulation}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.pr{transition:transform 160ms var(--out)}
+.pr:active{transform:scale(.97)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.k{margin:0;font-family:var(--mono);letter-spacing:.34em;color:var(--gold)}
+.cta{display:inline-flex;align-items:center;min-height:48px;padding:0 26px;border-radius:999px;background:var(--ink);color:#000;font-weight:600;font-size:15px}
+.lnk{display:inline-flex;align-items:center;min-height:48px;font-size:15px;color:#E9E3D8}
+/* texts of a step: they leave at once when a flight starts and arrive gently when it ends */
+.step{opacity:0;visibility:hidden;transition:opacity 140ms linear,visibility 0s linear 140ms}
+.step.on{opacity:1;visibility:visible;transition:opacity 600ms var(--out) 80ms,visibility 0s}
+.step .r{transform:translateY(12px);transition:transform 0s linear 140ms}
+.step.on .r{transform:none;transition:transform 600ms var(--out) 80ms}
+.step.on .r2{transition-delay:150ms}
+@media (hover:hover) and (pointer:fine){a:hover,button.lnk:hover,.navl:hover{color:#FFFFFF}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
-<body>
-<h1><img src="logo.png" width="1484" height="569" alt="Horizon Line Solutions"></h1>
+<body data-step="0">
+<noscript><style>html,body{height:auto;overflow:auto}#stage{display:none}</style><main style="max-width:60ch;margin:0 auto;padding:48px 24px;font:400 17px/1.6 Inter,sans-serif;color:#CFC8BC"><h1 style="font:300 44px/1.1 'Cormorant Garamond',serif;color:#F4F1EA">Horizon Line Solutions</h1><p>We bend complexity into clarity.</p><h2 style="color:#F4F1EA">Mobile apps</h2><p>iPhone, iPad and Android apps that feel native from the first tap: designed, built and published to the stores.</p><h2 style="color:#F4F1EA">Websites</h2><p>Fast, cinematic websites that make the first impression count and hold up on every screen.</p><h2 style="color:#F4F1EA">Web apps &amp; tools</h2><p>Dashboards, booking and billing tools, internal platforms: one clear place to work instead of ten scattered apps.</p><p>We open for new projects soon.</p></main></noscript>
+<div id="stage">
+
+<style>
+#stage{position:fixed;inset:0;overflow:hidden;background:#000;touch-action:none}
+#frame,#over{position:absolute;left:0;top:50%;width:100vw;aspect-ratio:16 / 9;transform:translateY(-50%)}
+#over{container-type:size;pointer-events:none}
+#over a,#over button,#over .txt{pointer-events:auto}
+#frame video,#still{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0}
+#still{transition:opacity 300ms linear}
+.lp{transition:opacity 140ms linear;transform-origin:0 0}
+#vA,#vB{transition:opacity 160ms linear}
+#vA.dep,#vB.dep{transition:opacity 340ms cubic-bezier(.45,.05,.55,.95)}   /* a flight that leaves a resting loop melts in over it: the loop is caught at any moment of its cycle */
+#dim{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}   /* on the last step the film is dimmed and the ring of the logo sits on the hole */
+/* when the window is taller than the film, its top and bottom edges melt into the black */
+#frame::before,#frame::after{content:'';position:absolute;left:0;right:0;z-index:1;height:clamp(0px, calc((100dvh - 56.25vw) * 1.5), 12%);pointer-events:none}
+#frame::before{top:-1px;background:linear-gradient(#000, rgba(0,0,0,0))}
+#frame::after{bottom:-1px;background:linear-gradient(rgba(0,0,0,0), #000)}
+</style>
+<div id="frame">
+  <img id="still" alt="">
+  <video id="vL" class="lp" muted playsinline loop preload="auto" aria-hidden="true" tabindex="-1"></video>
+  <video id="vM" class="lp" muted playsinline loop preload="auto" aria-hidden="true" tabindex="-1"></video>
+  <video id="vA" muted playsinline preload="auto" aria-hidden="true" tabindex="-1"></video>
+  <video id="vB" muted playsinline preload="auto" aria-hidden="true" tabindex="-1"></video>
+  <div id="shade" aria-hidden="true"></div>
+  <div id="dim" aria-hidden="true"></div>
+</div>
+
+<style>
+/* soft shadows at the top and bottom of the window so the menu and the texts stay readable over the bright parts of the film */
+#top{position:absolute;left:0;right:0;top:0;height:20%;background:linear-gradient(rgba(0,0,0,.6), rgba(0,0,0,0));pointer-events:none;opacity:0;transition:opacity 500ms linear}
+body:not([data-step="0"]):not([data-step="1"]) #top{opacity:1}
+#veil{position:absolute;left:0;right:0;bottom:0;height:42%;background:linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.62) 62%, rgba(0,0,0,.85));pointer-events:none;opacity:0;transition:opacity 500ms linear}
+body[data-step="1"] #veil{opacity:1}
+</style>
+<div id="top" aria-hidden="true"></div>
+<div id="veil" aria-hidden="true"></div>
+
+<style>
+/* the opening, played once on the first screen, in the place of the logo: the name and the logo come out of the black (see "the opening" in the script) */
+#rise{position:absolute;pointer-events:none}
+</style>
+<canvas id="rise" aria-hidden="true"></canvas>
+<div id="over">
+  <style>
+  /* the logo of the first screen sits exactly over the black hole of the film: it fades out while the hole fades in, ring on ring */
+  #logo{position:absolute;left:50%;top:50%;width:56.25%;aspect-ratio:1420 / 505;transform:translate(-49.87%,-49.88%);pointer-events:none;visibility:hidden;animation:late 1ms linear 6s forwards}
+  #logo img{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+  #mark{transform-origin:49.87% 49.88%}   /* the centre of its ring: on "Start a project" the ring grows around us as we dive into the hole */
+  @keyframes late{to{visibility:visible}}   /* only if the script has not come: it draws the logo itself (see "the opening") */
+  #glint{position:absolute;left:49.87%;top:49.88%;width:33.18%;aspect-ratio:1 / 1;transform:translate(-50%,-50%)}
+  .glr{position:absolute;left:0;top:0;width:100%;height:100%;display:block;opacity:0}
+  .glr b{position:absolute;left:50%;width:52%;height:14%;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(closest-side, rgba(255,236,205,.9), rgba(255,215,163,.32) 45%, rgba(255,215,163,0) 72%)}
+  @keyframes glint{0%{transform:rotate(-58deg);opacity:0}4%{opacity:1}14%{opacity:1}18%,100%{transform:rotate(58deg);opacity:0}}
+  [data-on="1"]>.glr{animation:glint 9s var(--inout) 2.6s infinite both}
+  </style>
+  <style>
+  /* beyond the horizon: a few banks of mist, soft by their gradients alone (no filter), that drift and thin out while the logo appears */
+  #fog{position:absolute;inset:0;overflow:hidden;pointer-events:none;opacity:0;visibility:hidden}
+  #fog i{position:absolute;left:50%;top:50%;width:78%;height:62%;border-radius:50%;will-change:transform;background:radial-gradient(closest-side, rgba(214,205,192,.26), rgba(196,186,172,.12) 48%, rgba(190,180,165,0))}
+  #fog i:nth-child(2){width:58%;height:44%;background:radial-gradient(closest-side, rgba(226,214,196,.22), rgba(200,188,170,.1) 50%, rgba(190,180,165,0))}
+  #fog i:nth-child(3){width:96%;height:36%}
+  </style>
+  <div id="logo" role="img" aria-label="Horizon Line Solutions">
+    <div id="glint" aria-hidden="true" data-on="0"><i class="glr"><b style="top:0"></b><b style="top:100%"></b></i></div>
+    <img id="mark" src="a/mark.svg" alt="">
+    <img id="word" src="a/word.svg" alt="">
+    <img id="sol" src="a/sol.svg" alt="">
+  </div>
+  <div id="fog" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <style>
+  /* The three titles are pictures laid over the film: seen from the front, thin, resting on the deck of clouds, low in the frame.
+     The script makes them arrive and leave along the road the clouds follow around the hole (see "the three titles" in the script). */
+  #titles{position:absolute;inset:0;overflow:hidden;pointer-events:none}   /* a title that leaves past the camera stays inside the film frame */
+  /* under the title and its words the clouds are dimmed, as in a shadow, so that the text reads */
+  #shade{position:absolute;left:33%;top:31%;width:74%;height:76%;background:radial-gradient(closest-side, rgba(44,37,31,.88), rgba(62,53,45,.7) 50%, rgba(92,80,68,0));mix-blend-mode:multiply;opacity:0;transition:opacity 600ms linear;pointer-events:none}
+  body[data-step="2"] #shade,body[data-step="3"] #shade,body[data-step="4"] #shade{opacity:1}
+  /* each picture is 47% of the frame wide with its title in the middle; the three titles start at the same left edge (50%) and their
+     letters are centred 58.5% down the frame */
+  #titles img{position:absolute;top:50.32%;width:47.15%;height:auto;display:block;opacity:0;will-change:transform,opacity}
+  #ti2{left:40.87%} #ti3{left:37.10%} #ti4{left:47.55%}
+  @media (max-aspect-ratio:5/4){
+    /* the film is a band in the middle of a tall window: the titles are larger and centred, low on the clouds */
+    #titles img{top:49.1%;width:86.1%;left:6.95%}
+    #shade{left:-10%;top:34%;width:120%;height:74%}
+  }
+  </style>
+  <div id="titles" aria-hidden="true">
+    <img id="ti2" src="a/ti_mobile.webp" width="1312" height="256" alt="" decoding="async">
+    <img id="ti3" src="a/ti_web.webp" width="1312" height="256" alt="" decoding="async">
+    <img id="ti4" src="a/ti_tools.webp" width="1312" height="256" alt="" decoding="async">
+  </div>
+
+  <style>
+  /* the short texts that go with the titles: placed in the film frame, above and under the title */
+  .desc{position:absolute;inset:0}
+  .desc .num{position:absolute;font-size:clamp(12px,1.06cqw,19px);color:#f4f1ea;text-shadow:0 0 .5em rgba(40,20,5,.95),0 0 1.2em rgba(40,20,5,.8)}
+  .desc .txt{position:absolute;isolation:isolate;font-size:clamp(14px,1.48cqw,25px);line-height:1.5;color:rgba(244,241,234,.94);text-shadow:0 1px 12px rgba(0,0,0,.7)}
+  .desc .txt::before{content:'';position:absolute;z-index:-1;inset:-26% -18%;background:radial-gradient(closest-side, rgba(20,16,12,.34), rgba(20,16,12,0))}
+  .desc p{margin:0}
+  .desc .tags{margin-top:.9em;font-family:var(--mono);font-size:.72em;letter-spacing:.16em;color:var(--soft)}
+  .desc .num{left:50%;top:48.2%} .desc .txt{left:50%;top:67.2%;width:36.5%}
+  /* The last step. The camera is close to the hole, the film is dimmed, the ring of the logo sits on the ring of the hole, and the
+     call is written where the name stands in the logo: across the ring just above the line, the button under the line. */
+  #contact{position:absolute;inset:0;text-align:center}
+  #contact .r{position:absolute;inset:0}
+  #contact .and{position:absolute;left:0;right:0;top:calc(50% + 2.15cqw);padding-left:.42em;font-size:clamp(11px,1.25cqw,22px);line-height:1;letter-spacing:.42em;text-shadow:0 0 .6em rgba(0,0,0,.95),0 0 1.4em rgba(0,0,0,.8)}
+  #contact h2{position:absolute;left:0;right:0;bottom:calc(50% + .95cqw);margin:0;padding-left:.3em;font-family:var(--mono);font-weight:400;font-size:clamp(20px,4.2cqw,86px);line-height:1;letter-spacing:.3em;white-space:nowrap;text-shadow:0 0 .45em rgba(0,0,0,.95),0 0 1.1em rgba(0,0,0,.7)}
+  #contact .gow{position:absolute;left:0;right:0;top:calc(50% + 5.2cqw);display:flex;justify-content:center}
+  /* the button: black inside, a ring of light and a gas that turns around it (drawn on its canvas, see "a small black hole" in the script); the golden outline is there only without it */
+  #contact .go{--h:max(50px,4.05cqw);position:relative;display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 2.35em 0 2.6em;border-radius:999px;font-family:var(--mono);font-size:clamp(12.5px,1.18cqw,21px);line-height:1;letter-spacing:.25em;color:#fff8ea;white-space:nowrap;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;transition:transform 260ms var(--out)}
+  #contact .go::before{content:'';position:absolute;inset:0;border-radius:inherit;background:#000;box-shadow:0 0 0 1.5px var(--gold),0 0 22px 2px rgba(255,190,104,.5)}
+  #contact .go.lit::before{display:none}
+  #contact .go span{position:relative;text-shadow:0 0 .7em rgba(255,196,116,.42);transition:text-shadow 260ms linear}
+  #halo{position:absolute;left:calc(var(--h) * -1);top:calc(var(--h) * -1);width:calc(100% + var(--h) * 2);height:calc(var(--h) * 3);pointer-events:none}
+  #contact .go:focus-visible{outline:2px solid var(--ink);outline-offset:9px}
+  @media (hover:hover) and (pointer:fine){#contact .go:hover{transform:scale(1.04)}#contact .go:hover span{text-shadow:0 0 .7em rgba(255,206,136,.9)}}
+  #contact .go:active{transform:scale(.97);transition-duration:120ms}
+  /* the words come one after the other; the button lights up last */
+  #contact .and,#contact .go span{opacity:0;transition:opacity 0s linear 140ms,text-shadow 260ms linear}
+  #contact.on .and{opacity:1;transition:opacity 700ms linear 260ms}
+  #contact.on .go span{opacity:1;transition:opacity 800ms linear 620ms,text-shadow 260ms linear}
+  /* narrow or tall windows: the film is a band in the middle, and these texts sit under it */
+  @media (max-aspect-ratio:5/4){
+    .desc{inset:auto;left:24px;right:54px;top:calc(100% + 6px)}
+    .desc .num,.desc .txt{position:static;width:auto!important;text-align:left!important}
+    .desc .num{font-size:13px} .desc .txt{margin-top:12px;font-size:16.5px}
+    #contact{inset:auto;left:0;right:0;top:calc(100% + 2px);padding:0 20px}
+    #contact .r,#contact .and,#contact h2,#contact .gow{position:static}
+    #contact .and{font-size:12px}
+    #contact h2{margin:.5em 0 .75em;padding-left:.18em;font-size:clamp(16px,5.5vw,30px);letter-spacing:.18em;white-space:normal;line-height:1.3}
+    #contact .gow{margin-top:24px}
+    #contact .go{--h:56px;font-size:clamp(13px,3.6vw,17px);letter-spacing:.2em}
+  }
+  @media (max-aspect-ratio:5/4) and (max-height:780px){#contact{top:calc(100% - 24px)}body[data-step="5"] #cue{display:none}}
+  @media (min-aspect-ratio:5/4) and (max-height:520px){body[data-step="5"] #cue{display:none}}
+  </style>
+  <section id="d2" class="step desc" data-s="2" aria-labelledby="t2"><h2 id="t2" class="sr">Mobile apps</h2><p class="k num">01 / 03</p><div class="txt r"><p>iPhone, iPad and Android apps that feel native from the first tap: designed, built and published to the stores.</p><p class="tags">iOS · iPadOS · Android</p></div></section>
+  <section id="d3" class="step desc" data-s="3" aria-labelledby="t3"><h2 id="t3" class="sr">Websites</h2><p class="k num">02 / 03</p><div class="txt r"><p>Fast, cinematic websites that make the first impression count and hold up on every screen.</p><p class="tags">Design · Build · Launch</p></div></section>
+  <section id="d4" class="step desc" data-s="4" aria-labelledby="t4"><h2 id="t4" class="sr">Web apps &amp; tools</h2><p class="k num">03 / 03</p><div class="txt r"><p>Dashboards, booking and billing tools, internal platforms: one clear place to work instead of ten scattered apps.</p><p class="tags">Dashboards · Internal tools · Integrations</p></div></section>
+  <section id="contact" class="step" data-s="5" aria-labelledby="t5">
+    <div class="r">
+      <h2 id="t5">CROSS THE HORIZON</h2>
+      <p class="k and">AND</p>
+      <div class="gow"><a class="go" id="crossbtn" href="#" role="button"><canvas id="halo" aria-hidden="true"></canvas><span>START YOUR PROJECT</span></a></div>
+    </div>
+  </section>
+</div>
+
+<style>
+#head{position:absolute;left:0;right:0;top:0;z-index:5;padding:calc(22px + env(safe-area-inset-top,0px)) calc(40px + env(safe-area-inset-right,0px)) 22px calc(40px + env(safe-area-inset-left,0px));display:flex;align-items:center;justify-content:space-between;gap:12px 24px;opacity:0;visibility:hidden;transition:opacity 500ms var(--out),visibility 0s linear 500ms}
+body:not([data-step="0"]) #head{opacity:1;visibility:visible;transition:opacity 500ms var(--out),visibility 0s}
+#head nav{display:flex;align-items:center;gap:30px;font-size:14px;letter-spacing:.02em}
+#head .navl{display:inline-flex;align-items:center;min-height:44px;font-size:14px;letter-spacing:.02em;color:#E9E3D8}
+#head .out{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border:1px solid rgba(244,241,234,.4);border-radius:999px;color:var(--ink)}
+@media (max-width:760px){#head .navl:not(.home){display:none}#head{padding-left:24px;padding-right:24px}}
+</style>
+<header id="head">
+  <button class="navl home pr" data-go="0">Home</button>
+  <nav aria-label="Main">
+    <button class="navl pr" data-go="2">What we build</button>
+    <button class="navl pr" data-go="5">Contact</button>
+    <button class="out pr" data-go="5" data-cta>Start a project</button>
+  </nav>
+</header>
+
+<style>
+#lead{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:0 calc(40px + env(safe-area-inset-right,0px)) calc(48px + env(safe-area-inset-bottom,0px)) calc(40px + env(safe-area-inset-left,0px))}
+#lead h1{margin:0;font-family:var(--serif);font-weight:300;font-size:clamp(34px, min(5.4vw, 8.6vh, 6.4vw - 16px), 80px);line-height:.98;letter-spacing:-.01em}
+#lead h1 em{font-style:italic;color:#F2D3A6}
+@media (max-width:760px){#lead{padding-left:24px;padding-right:24px}}
+@media (max-height:520px){#lead .k{max-width:34vw}}   /* a phone on its side: two short lines rather than one across the ring */
+@media (max-aspect-ratio:5/4){
+  #lead{padding-bottom:calc(clamp(18px,4vh,40px) + clamp(10px,1.8vh,16px) + clamp(34px,8.5vh,76px) + 48px + env(safe-area-inset-bottom,0px))}   /* the height of the cue, and some air */
+  #lead h1{font-size:clamp(34px, min(5.4vw, 8.6vh), 80px)}
+}
+</style>
+<section id="lead" class="step" data-s="1">
+  <div class="in">
+    <div class="r" style="display:flex;flex-direction:column;gap:18px">
+      <p class="k" style="font-size:13px">APPS &amp; WEBSITES · SWITZERLAND</p>
+      <h1>We bend complexity<br><em>into clarity.</em></h1>
+    </div>
+  </div>
+</section>
+
+<style>
+/* Beyond the horizon ("Start your project"): black, and a terminal reduced to its line. The line being written is always at the same
+   place; what has been done goes up above it and stays readable. First the big caret blinks alone for a few seconds. Then the
+   computer writes a message, character by character at an uneven pace, and thinks at the end of the line (three dots written one
+   after the other, again and again); a line that goes up loses its dots. Then it asks: user name, e-mail, project name, a description as bullet points (one line each), whether documents are
+   to be attached (yes opens the file explorer) and whether the data may be sent. After the opening, the big white caret is
+   shown, blinking, only where something can be typed. Enter goes straight to the next line; the
+   arrows, or a click on it, go back up to an answer to change it. */
+#term{position:absolute;inset:0;z-index:4;overflow:hidden}
+#term .tw{position:absolute;left:50%;top:50%;width:min(calc(100% - 48px),36ch);transform:translate(-50%,-.8em);font-family:var(--term);font-size:clamp(15px,1.2vw,20px);line-height:1.6;letter-spacing:0;color:var(--ink)}
+#term p{margin:0;min-height:1.6em;white-space:pre-wrap;overflow-wrap:anywhere}
+/* a line starts at the left edge of the column and may run past it to the right, as far as the screen goes, before it wraps */
+#tu p,#td p,#tl{box-sizing:border-box;width:max-content;max-width:calc(50vw + min(100vw - 48px,36ch)/2 - 24px)}
+/* a bullet point: when it wraps, the text stays to the right of its ">" */
+#term p.b{padding-left:2ch;text-indent:-2ch}
+#tf{position:relative}
+#tp,#tr{color:var(--soft)}
+#tl.q #tr{color:var(--ink)}
+/* the caret: a full white cell that sits ON the next character (it takes no room), as in a terminal */
+#tc{display:none;width:1ch;height:1.32em;margin-right:-1ch;vertical-align:-.3em;background:#FFFFFF;text-indent:0}
+#tl.q #tc,#tl.w #tc{display:inline-block;animation:caret 1.06s steps(1) infinite}   /* the caret is there, and blinks, where something can be typed (q) and, alone, before the first message (w) */
+#tk{position:relative;z-index:1;color:#000000}                 /* the character under the caret: dark on white while the caret is lit */
+#tl.q #tk{animation:caretk 1.06s steps(1) infinite}
+@keyframes caret{50%{opacity:0}} @keyframes caretk{50%{color:#F4F1EA}}
+/* what has been done: stacked upward from the line, the oldest highest */
+#tu{position:absolute;left:0;right:0;bottom:100%;color:var(--soft)}
+/* the history stays readable: the six lines above the one being written are plain, then it fades over four lines, high up */
+#tu p{opacity:.16} #tu p:nth-last-child(-n+10){opacity:.24} #tu p:nth-last-child(-n+9){opacity:.32} #tu p:nth-last-child(-n+8){opacity:.42} #tu p:nth-last-child(-n+7){opacity:.52} #tu p:nth-last-child(-n+6){opacity:.62}
+#tu p.keep{opacity:1}                                           /* the instruction of the step being filled in stays lit, however many lines are written under it */
+#td{position:absolute;left:0;right:0;top:100%;color:var(--soft)}   /* the lines after the one being changed, when the visitor has gone back up */
+#td p{opacity:.24} #td p:nth-child(-n+8){opacity:.42} #td p:nth-child(-n+6){opacity:.62}
+/* an answer the mouse can take back up to change it: lit while the pointer is on its line (the script says which one: the unseen
+   field lies over the nearest lines, so :hover cannot) */
+#tu p.hov,#td p.hov{opacity:1;color:var(--ink)}
+/* the lines move by the height that has just gone above the line (--sl, set by the script: lines can wrap, and two can go up at once) */
+@keyframes move{from{transform:translateY(var(--sl,1.6em))}}
+#tu.move,#td.move{animation:move 260ms var(--out)}
+/* the real field, unseen, lies over the line and well around it: it takes the keys, and the tap on a phone (16 px: no zoom) */
+#term .ghost{position:absolute;left:-24px;top:-90px;width:calc(100% + 48px);height:calc(100% + 180px);box-sizing:border-box;margin:0;padding:0;border:0;opacity:0;font-size:16px;cursor:inherit}
+/* the field that opens the file explorer of the visitor's machine: never seen, never reached by hand, clicked by the script */
+#f-files{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+#tx{position:absolute;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center}
+#t-exit{min-height:44px;padding:0 16px;font-family:var(--term);font-size:12px;letter-spacing:.1em;color:var(--mute)}
+@media (hover:hover) and (pointer:fine){#t-exit:hover{color:#FFFFFF}}
+@media (pointer:coarse),(max-height:560px){#term .tw{top:max(30%,150px)}}   /* the line stays above the keyboard */
+/* the way back out, after the last message: a canvas over everything; the words of the logo shrink with its ring, around the same point */
+#warp{position:absolute;left:0;top:0;width:100%;height:100%;z-index:5;pointer-events:none;display:none}
+#word,#sol{transform-origin:49.87% 49.88%}
+</style>
+<section id="term" class="step" data-s="7" aria-labelledby="t7">
+  <div class="tw">
+    <h2 id="t7" class="sr">Horizon line crossed. Tell us about your project.</h2>
+    <div id="tu" aria-hidden="true"></div>
+    <form id="tf" novalidate>
+      <p id="tl" aria-hidden="true"><span id="tp"></span><span id="te"></span><span id="tc"></span><span id="tk"></span><span id="tr"></span></p>
+      <input class="ghost" id="f-name" name="name" type="text" autocomplete="name" enterkeyhint="next" aria-label="Your name" hidden>
+      <input class="ghost" id="f-mail" name="email" type="text" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" aria-label="Your e-mail address" hidden>
+      <input class="ghost" id="f-proj" name="project" type="text" autocomplete="off" enterkeyhint="next" aria-label="Name of your project" hidden>
+      <input class="ghost" id="f-item" name="point" type="text" autocomplete="off" enterkeyhint="enter" aria-label="Description of your project, one point per line. Enter starts a new point; write continue to go to the next step." hidden>
+      <input class="ghost" id="f-att" name="attach" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" aria-label="Attach documents? Answer yes or no." hidden>
+      <input id="f-files" name="attachments" type="file" multiple tabindex="-1" aria-hidden="true">
+      <input class="ghost" id="f-ok" name="send" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Send the data? Answer yes or no." hidden>
+    </form>
+    <div id="td" aria-hidden="true"></div>
+    <p id="th" class="sr" role="status"></p>
+  </div>
+  <div id="tx"><button class="pr" id="t-exit" type="button">esc</button><button class="lgl pr" data-legal type="button">legal &amp; privacy</button></div>
+</section>
+<canvas id="warp" aria-hidden="true"></canvas>
+
+<style>
+#foot{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:0 calc(40px + env(safe-area-inset-right,0px)) calc(22px + env(safe-area-inset-bottom,0px)) calc(40px + env(safe-area-inset-left,0px));display:flex;align-items:center;justify-content:flex-end;gap:16px;font-family:var(--mono);font-size:10px;letter-spacing:.22em;color:var(--mute);pointer-events:none}
+#dots{position:absolute;right:calc(18px + env(safe-area-inset-right,0px));top:50%;z-index:5;transform:translateY(-50%);display:flex;flex-direction:column;gap:2px;opacity:0;visibility:hidden;transition:opacity 500ms linear,visibility 0s linear 500ms}
+body:not([data-step="0"]) #dots{opacity:1;visibility:visible;transition:opacity 500ms linear,visibility 0s}
+#dots button{width:28px;height:28px;display:flex;align-items:center;justify-content:center}
+#dots i{display:block;width:5px;height:5px;border-radius:3px;background:rgba(244,241,234,.36);transition:height 300ms var(--out),background-color 300ms linear}
+#dots button[aria-current="true"] i{height:20px;background:var(--gold)}
+#cue{--h:clamp(34px,8.5vh,76px);position:absolute;left:50%;bottom:calc(clamp(18px,4vh,40px) + env(safe-area-inset-bottom,0px));z-index:4;transform:translate(-50%,10px);display:flex;flex-direction:column;align-items:center;gap:clamp(10px,1.8vh,16px);pointer-events:none;font-family:var(--mono);font-size:clamp(13px,8px + .5vw,16px);line-height:1;letter-spacing:.42em;color:var(--ink);text-shadow:0 0 16px rgba(232,178,112,.45);opacity:0;transition:opacity 700ms linear,transform 900ms var(--out)}
+#cue.on{opacity:1;transform:translate(-50%,0)}
+#cue span:first-child{padding-left:.42em}
+/* a thin line, and a small light that falls along it faster and faster, like the lines of the opening */
+.cl{position:relative;display:block;width:1px;height:var(--h);background:linear-gradient(rgba(232,178,112,.55),rgba(232,178,112,.12))}
+.cl i{position:absolute;left:-1px;top:-24px;width:3px;height:24px;border-radius:2px;background:linear-gradient(rgba(232,178,112,0),#e8b270 55%,#fff6e4);box-shadow:0 7px 14px 1px rgba(255,196,112,.6);transform-origin:50% 100%;opacity:0}
+#cue.on .cl i{animation:cuefall 2.3s linear 300ms infinite}
+@keyframes cuefall{0%{transform:translateY(calc(var(--h) * 0)) scaleY(0.1);opacity:0}7%{transform:translateY(calc(var(--h) * 0.016)) scaleY(0.1);opacity:1}14%{transform:translateY(calc(var(--h) * 0.038)) scaleY(0.108)}21%{transform:translateY(calc(var(--h) * 0.069)) scaleY(0.197)}28%{transform:translateY(calc(var(--h) * 0.112)) scaleY(0.322)}35%{transform:translateY(calc(var(--h) * 0.173)) scaleY(0.497)}42%{transform:translateY(calc(var(--h) * 0.259)) scaleY(0.744)}49%{transform:translateY(calc(var(--h) * 0.379)) scaleY(1)}56%{transform:translateY(calc(var(--h) * 0.548)) scaleY(1)}63%{transform:translateY(calc(var(--h) * 0.786)) scaleY(1);opacity:1}70%,100%{transform:translateY(calc(var(--h) * 1.12)) scaleY(1);opacity:0}}
+@media (max-width:760px){#foot{padding-left:24px;padding-right:24px}#foot span{display:none}}
+@media (max-aspect-ratio:5/4){#foot,#dots{display:none}}
+</style>
+<footer id="foot" class="step" data-s="6"><span>© 2026 HORIZON LINE SOLUTIONS · SWITZERLAND</span><button class="lgl pr" data-legal type="button">LEGAL</button></footer>
+<style>
+/* the legal notice: a sheet over the page, in the letters of the terminal */
+.lgl{font-family:var(--mono);font-size:10px;letter-spacing:.22em;color:var(--mute);min-height:44px;padding:0 4px;pointer-events:auto}
+@media (hover:hover) and (pointer:fine){.lgl:hover{color:#FFFFFF}}
+#lgl5{position:absolute;right:calc(36px + env(safe-area-inset-right,0px));bottom:calc(8px + env(safe-area-inset-bottom,0px));z-index:5;opacity:0;visibility:hidden;transition:opacity 300ms linear,visibility 0s linear 300ms}
+body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms linear 900ms,visibility 0s linear 900ms}
+#tx{gap:6px}#tx .lgl{font-family:var(--term);font-size:12px;letter-spacing:.1em;padding:0 16px}
+#legal{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;padding:0;background:#000;color:var(--soft);font:400 15px/1.65 var(--term);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+#legal::backdrop{background:#000}
+#legal .in{max-width:62ch;margin:0 auto;padding:calc(56px + env(safe-area-inset-top,0px)) 24px calc(56px + env(safe-area-inset-bottom,0px))}
+#legal h2{margin:0 0 8px;font:400 20px/1.3 var(--mono);letter-spacing:.12em;color:var(--ink)}#legal h2:not(:first-child){margin-top:40px}
+#legal p{margin:0 0 14px}#legal a{color:var(--gold);text-decoration:underline;text-underline-offset:3px}#legal button{min-height:44px;margin-top:22px;padding:0 20px;border:1px solid rgba(244,241,234,.4);border-radius:999px;color:var(--ink)}
+@media (max-width:760px){#lgl5{right:20px}}
+</style>
+<button class="lgl pr" id="lgl5" data-legal type="button">LEGAL</button>
+<dialog id="legal" aria-labelledby="lg1"><div class="in">
+  <h2 id="lg1">Legal notice</h2>
+  <p>Horizon Line Solutions<br>Simon Clerc<br>Switzerland</p>
+  <p>Our contact address will be added here shortly.</p>
+  <h2>Your data</h2>
+  <p>The project form is a simulation for now. Nothing you type is sent to us or stored, and the documents you choose stay on your device.</p>
+  <p>This website is hosted by GitHub (United States), which records the IP addresses of visitors for security.</p>
+  <p>No cookies, no analytics, no advertising. Your browser keeps a copy of the films of this page, so that your next visit starts at once.</p>
+  <form method="dialog"><button class="pr">Close</button></form>
+</div></dialog>
+<nav id="dots" aria-label="Steps">
+  <button data-go="1" aria-label="Start"><i></i></button>
+  <button data-go="2" aria-label="Mobile apps"><i></i></button>
+  <button data-go="3" aria-label="Websites"><i></i></button>
+  <button data-go="4" aria-label="Web apps and tools"><i></i></button>
+  <button data-go="5" aria-label="Contact"><i></i></button>
+</nav>
+<div id="cue" aria-hidden="true"><span>SCROLL</span><span class="cl"><i></i></span></div>
+
+<p id="live" class="sr" aria-live="polite"></p>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  // The site is a film in pieces.
+  //   step 0  the logo on black                      step 1  the black hole seen from afar (tagline)
+  //   steps 2, 3, 4  ONE shot: low over the deck of clouds that turns around the hole. Each scroll changes the title:
+  //                  the new one arrives along the road the clouds follow, the one we leave is carried away past the camera.
+  //   step 5  the call: the camera has pulled back to a closer view of the hole; the film is dimmed, the ring of the logo sits on the
+  //           hole and the call is written across it
+  //   step 6  the logo again, with its real words, on black: reached by one more scroll (F6 = the dive into the black of the logo)
+  //   step 7  the terminal on black: reached with "Start your project" (the same dive)
+  // Going from one step to the next plays one clip (T0, FA, FB, F6, or a reversed copy), or no clip at all between two services.
+  // Resting on a step plays its loop (L1 for the far view, LC for the cruise shot, L5 for the last step).
+  const LAST = 5;                                // last place of the journey in the film (the call)
+  const FAST = 2.6;                              // speed of a flight once the visitor scrolls again
+  const CUE1 = 450;                              // and "scroll" this many ms after it
+  const LEAD1 = 1.5;                             // the tagline comes in this many seconds before the end of the flight that leads to it
+  const NAMES = ['Horizon Line Solutions', 'We bend complexity into clarity', 'Mobile apps', 'Websites', 'Web apps and tools', 'Cross the horizon and start your project', 'Horizon Line Solutions', 'Horizon line crossed: tell us about your project'];
+  const isLogo = (k) => k === 0 || k === 6;      // the logo on black: the first screen, and after the dive into the logo
+  const dark = (k) => k === 0 || k >= 6;         // no film on screen: no menu either
+  const isSvc = (k) => k >= 2 && k <= 4;         // the three services share the cruise shot
+  const loopOf = (k) => (k === 1 ? 'L1' : k === LAST ? 'L5' : isSvc(k) ? 'LC' : null);
+  const LEN = { L1: 6, LC: 6, L5: 6 };          // length of each loop, in seconds
+  // the clips that leave step k forward (+1) or backward (-1), in order, and the step they land on (no clip between two services)
+  const hop = (k, dir) => {
+    if (dir > 0) {
+      if (isLogo(k)) return { seq: ['T0'], to: 1 };
+      if (k === 1) return { seq: ['FA'], to: 2 };
+      if (k === 2 || k === 3) return { seq: [], to: k + 1 };
+      if (k === 4) return { seq: ['FB'], to: LAST };
+      if (k === LAST) return { seq: ['F6'], to: 6 };   // one more scroll: into the black of the logo, and the real logo comes back
+      return null;                               // the terminal does not scroll: it has its own way out
+    }
+    if (k === 0 || k === 7) return null;
+    if (k === 1) return { seq: ['T0r'], to: 0 };
+    if (k === 2) return { seq: ['FAr'], to: 1 };
+    if (k === 3 || k === 4) return { seq: [], to: k - 1 };
+    if (k === LAST) return { seq: ['FBr'], to: 4 };
+    return { seq: ['F6r'], to: LAST };
+  };
+  const CROSS = { seq: ['F6'], to: 7 };          // "Start your project": the same dive, but it ends in the terminal
+  const leaving = (k) => [hop(k, 1), hop(k, -1)].filter((h) => h && h.seq.length).map((h) => h.seq[0]);
+  const $ = (id) => document.getElementById(id);
+  let vL = $('vL'), spare = $('vM');             // the player of the loops, and the one that takes its place when the large film comes (see sharpen)
+  const body = document.body, clips = [$('vA'), $('vB')], still = $('still');
+  const logo = $('logo'), mark = $('mark'), word = $('word'), sol = $('sol'), glint = $('glint'), cue = $('cue'), dim = $('dim');
+  const steps = Array.from(document.querySelectorAll('.step'));
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const seg = (x, a, b) => clamp((x - a) / (b - a), 0, 1);
+  const smooth = (x, a, b) => { const t = seg(x, a, b); return t * t * (3 - 2 * t); };
+  const show = (el, on) => { el.style.opacity = on ? '1' : '0'; };
+  const quiet = (p) => { if (p && p.catch) p.catch(() => {}); };
+
+  // ---------- the films: the script at the top of the page fetches them ----------
+  // The large ones are for the large screens; not for the phones, nor for the visitors who ask their browser to save data.
+  const films = window.hlsFilms, load = films.load, src = films.src;
+  films.large(Math.max(window.innerWidth, window.innerHeight * 16 / 9) * (window.devicePixelRatio || 1) > 1440 && Math.min(window.innerWidth, window.innerHeight) >= 560);
+  const poster = (n) => 'p/' + (films.large() ? 'h/' : '') + n + '.jpg';
+  films.when('L1').then(() => ['L1', 'LC', 'L5'].forEach((n) => { const im = new Image(); im.src = poster(n); }));
+  // a player takes a film in the best size that is here; `better`: a better one than the one it holds has come since
+  const hold = (v, n) => { v.setAttribute('data-n', n); v.setAttribute('data-b', films.best(n)); v.src = src(n); v.load(); };
+  const better = (v) => { const n = v.getAttribute('data-n'), b = n ? films.best(n) : -1; return b >= 0 && b !== Number(v.getAttribute('data-b')); };
+
+  // ---------- the logo ----------
+  // It is laid over the film, its ring exactly on the ring of the hole seen from afar. Three uses:
+  //   the opening     logoAt(p)     a slow cross-fade with the first clip (p: 0 = logo alone on black, 1 = gone)
+  //   the last step   contactAt(q)  the film is dimmed and the ring of the logo, enlarged, comes on the hole seen from closer; the words
+  //                                 of the logo stay out: the call is written in their place (q: 0 = film alone, 1 = the look of the step)
+  //   the dive        diveAt(u)     the film lights up again and the ring grows around us with the hole (u: 0..1 through the clip)
+  const DIM = 0.5;
+  const K5 = 1.649;                              // the hole looks this many times bigger on the last step than in the far view (measured on the film)
+  let fogK = [1, 1, 1];                          // what the fog lets through of the ring, the name and the second line (see fogIn)
+  const paint = (om, ow, sc, dm) => {
+    mark.style.opacity = (om * fogK[0]).toFixed(3); word.style.opacity = (ow * fogK[1]).toFixed(3); sol.style.opacity = (ow * fogK[2]).toFixed(3);
+    mark.style.transform = sc === 1 ? 'none' : 'scale(' + sc.toFixed(4) + ')';
+    if (introOn) $('rise').style.opacity = om.toFixed(3);   // the opening goes with it
+    dim.style.opacity = dm.toFixed(3);
+    logo.style.visibility = om < 0.002 && ow < 0.002 ? 'hidden' : 'visible';
+  };
+  const glintOff = () => { glint.style.opacity = '0'; if (glint.getAttribute('data-on') !== '0') glint.setAttribute('data-on', '0'); };
+  const logoAt = (p) => {
+    const o = 1 - smooth(p, 0.05, 0.62);
+    paint(o, o, 1, 0);
+    glint.style.opacity = (1 - smooth(p, 0, 0.03)).toFixed(3);
+    const on = !reduce.matches && p < 0.02 ? '1' : '0';
+    if (glint.getAttribute('data-on') !== on) glint.setAttribute('data-on', on);
+  };
+  const contactAt = (q) => { glintOff(); paint(smooth(q, 0.25, 1), 0, K5, DIM * q); };
+  // The call (the ring of the logo on the hole, the film dimmed, the words) is not part of the flights any more. It comes once the
+  // camera has stopped on the hole, CALL_WAIT later, and it goes at once when we leave: a dive into the hole is seen without the
+  // white lines of the logo.
+  const CALL_WAIT = 250, CALL_IN = 900;
+  let callQ = 0, callRaf = 0, callTimer = 0;
+  const callSet = (q) => { callQ = q; contactAt(q); };
+  const callOff = () => { cancelAnimationFrame(callRaf); clearTimeout(callTimer); callQ = 0; };
+  const callTo = (to, ms) => {
+    cancelAnimationFrame(callRaf); clearTimeout(callTimer);
+    const from = callQ, t0 = performance.now();
+    if (reduce.matches || ms <= 0 || from === to) { callSet(to); return; }
+    const tick = (now) => { const x = clamp((now - t0) / ms, 0, 1); callSet(from + (to - from) * x * x * (3 - 2 * x)); if (x < 1) callRaf = requestAnimationFrame(tick); };
+    callRaf = requestAnimationFrame(tick);
+  };
+  const callLater = () => {
+    cancelAnimationFrame(callRaf); clearTimeout(callTimer);
+    if (reduce.matches) { callSet(1); showTexts(LAST); return; }
+    callSet(0);
+    callTimer = setTimeout(() => {
+      if (cur !== LAST || moving) return;
+      callTo(1, CALL_IN);                                         // the ring first; its words a moment later, as they are written on it
+      callTimer = setTimeout(() => { if (cur === LAST && !moving) showTexts(LAST); }, 320);
+    }, CALL_WAIT);
+  };
+  // how many times bigger than at its start the hole looks at u of the dive (the same numbers as the camera of the clip F6)
+  const diveScale = (u) => { const e = u * u * (0.25 + 0.75 * u), q = u * u * u * (u * (6 * u - 15) + 10); return (1 - 0.18 * q / 1.143) * Math.pow(13.5 / 2.05, e); };
+  const diveAt = (u) => {
+    glintOff();
+    const dm = DIM * (1 - smooth(u, 0, 0.3));
+    if (u > 0.86) { dim.style.opacity = dm.toFixed(3); return; }     // the picture is black there: the logo is left to the fade that plays on black
+    paint(1 - smooth(u, 0.5, 0.84), 0, K5 * diveScale(u), dm);
+  };
+  // the same fade played without the film, on black: beyond the horizon the logo comes back, and goes out before the way back
+  let logoRaf = 0;
+  const logoTween = (from, to, ms, done) => {
+    cancelAnimationFrame(logoRaf);
+    if (reduce.matches) { logoAt(to); if (done) done(); return; }
+    const t0 = performance.now();
+    const tick = (now) => {
+      const x = clamp((now - t0) / ms, 0, 1);
+      logoAt(from + (to - from) * x * x * (3 - 2 * x));
+      if (x < 1) logoRaf = requestAnimationFrame(tick); else if (done) done();
+    };
+    logoRaf = requestAnimationFrame(tick);
+  };
+  // Beyond the horizon, without a project: out of the black, the real logo comes very slowly, as if out of a fog. It is blurred and
+  // barely there at first, the ring ahead of the words, while banks of mist drift across it and thin out.
+  const FOG_MS = 6500, fog = $('fog'), banks = Array.from(fog.children);
+  let fogRaf = 0, fogging = false, fogTimer = 0;
+  // the visitor leaves before the end: the logo stays as far out of the fog as it is, and the usual fade takes it from there
+  const fogStop = () => { cancelAnimationFrame(fogRaf); clearTimeout(fogTimer); fogging = false; fog.style.transition = 'opacity 400ms linear'; fog.style.opacity = '0'; };
+  const fogOff = () => { fogStop(); fogK = [1, 1, 1]; logo.style.filter = ''; fog.style.visibility = 'hidden'; };
+  const fogIn = () => {
+    cancelAnimationFrame(logoRaf); fogOff(); fogging = true;
+    fog.style.transition = 'none'; fog.style.visibility = 'visible';
+    const t0 = performance.now(), W = fog.clientWidth || 1;
+    const tick = (now) => {
+      const x = clamp((now - t0) / FOG_MS, 0, 1);
+      fogK = [smooth(x, 0.04, 0.86), smooth(x, 0.16, 0.94), smooth(x, 0.26, 1)];
+      const b = 16 * Math.pow(1 - smooth(x, 0, 0.94), 1.4);
+      logo.style.filter = b > 0.15 ? 'blur(' + b.toFixed(2) + 'px)' : '';
+      fog.style.opacity = (smooth(x, 0, 0.24) * (1 - smooth(x, 0.4, 1))).toFixed(3);
+      [[-0.16, 0.1, -0.03], [0.17, -0.13, 0.04], [0.06, 0.1, 0.01]].forEach((d, i) => { banks[i].style.transform = 'translate(-50%,-50%) translate(' + ((d[0] + d[1] * x) * W).toFixed(1) + 'px,' + (d[2] * W).toFixed(1) + 'px) scale(' + (1 + 0.35 * x).toFixed(3) + ')'; });
+      glintOff(); paint(1, 1, 1, 0);
+      if (x < 1) fogRaf = requestAnimationFrame(tick); else { fogOff(); logoAt(0); }
+    };
+    tick(t0);
+  };
+  // ---------- the opening: the name comes out of the black, then the logo behind it ----------
+  // Only once, when the page opens. The name and the logo stand at two depths and we move towards them, slower and slower: the name, which
+  // is nearer, grows a little more than the logo. Each comes out of the black by its own light, which rises in the middle first and then
+  // out to both ends. They are sharp from the first moment, and there is nothing around them: no blur, no halo, no fog. They are drawn
+  // on the canvas `rise`, with the very shapes of the logo; its three pictures take their place at the end, when all is at rest (they come
+  // over it, then it goes: a browser may lay them half a pixel away from it).
+  const RISE = {
+    // ms: the light starts, is full, and comes this much later at both ends
+    name: [500, 2100, 300], ring: [2500, 4000, 600],
+    rest: 5300, over: 5650, gone: 6000,          // ms: nothing moves any more; the pictures of the logo are there; the canvas is not
+    go: 0.20, near: 0.30, far: 0.80,             // how far we move forward; depth of the name, of the logo
+    // the shapes of the logo (2840 x 1010): its ring with its horizon, its name, its second line
+    shapes: {"ring": "M1381.5 21C1355.6 23 1327.6 27.3 1308.5 32.1C1306.3 32.7 1302.7 33.6 1300.5 34.2C1293.2 36 1288.5 37.2 1286 38C1284.6 38.4 1280.1 39.8 1276 41C1250.2 48.7 1201.2 70.3 1179.3 83.6C1144.4 104.8 1114.9 127.6 1080.7 159.9C1071.7 168.4 1047.4 195.7 1037.9 207.9C1022 228.6 994.7 267.7 985 284C981.6 289.8 976.9 297.4 974.5 301C966 314.1 962 320.7 962 321.8C962 322.5 963.2 323.6 964.6 324.2C967.7 325.7 968.5 324.9 984.3 304.6C987.7 300.3 994.3 292.2 999 286.6C1008.7 275.1 1011.9 271.1 1024.5 255.5C1046.5 228.1 1050.1 223.8 1061.1 211.5C1089.3 180.1 1119.6 153.6 1152.5 131.6C1199.4 100.3 1236.1 81.8 1279.3 67.6C1296.4 62 1305 59.6 1320 56C1321.9 55.5 1325.3 54.7 1327.5 54.2C1336.3 51.9 1351 49.6 1366 48.1C1371.2 47.5 1380 46.6 1385.5 46C1412.9 43.1 1457.8 45.7 1493 52.1C1506.8 54.6 1509.7 55.2 1513 56C1522.3 58.2 1531.8 60.7 1536 62C1537.4 62.4 1541.9 63.8 1546 65C1560.2 69.3 1571.7 73.3 1582.5 77.8C1601.7 85.6 1607.4 88.2 1623 96.2C1646.3 108.1 1657.5 114.2 1664.5 119C1666.7 120.5 1674.1 125.3 1681 129.8C1712.1 150.1 1745.9 178.7 1777 211.1C1788.9 223.4 1800.8 236.2 1803.5 239.5C1806.3 242.8 1813.4 251.1 1819.4 258C1825.3 264.9 1831.2 271.6 1832.4 273C1833.6 274.4 1835.6 277.1 1837 279C1838.4 280.9 1842.6 285.9 1846.5 290C1850.3 294.2 1856.2 300.9 1859.5 305C1868.1 315.5 1879.1 327 1880.7 327C1883.9 327 1882.2 323.8 1871 309C1868 305 1861.5 296 1856.5 288.9C1851.5 281.9 1844 271.3 1839.7 265.3C1835.4 259.4 1830 251.8 1827.7 248.5C1825.4 245.3 1822.8 241.9 1822 241C1821.2 240.1 1818.5 236.7 1816 233.5C1774.9 179 1729.7 136 1677.4 101.4C1668 95.2 1658.7 89.2 1656.6 88.1C1654.6 86.9 1651.3 85 1649.2 83.8C1629.6 72.6 1601.4 59 1584 52.5C1582.1 51.8 1577.3 50 1573.5 48.5C1563 44.6 1546.4 39.3 1534 36C1531.5 35.3 1528.4 34.4 1527 34C1525.6 33.6 1521.8 32.7 1518.5 32C1515.2 31.4 1510.7 30.5 1508.5 30C1504.7 29.2 1499.8 28.3 1488 26.1C1485 25.6 1478.7 24.7 1474 24.1C1469.3 23.5 1461.9 22.6 1457.5 22C1447.1 20.6 1395.7 19.9 1381.5 21M860.5 440.2C852.1 445.1 829.9 455.8 821.5 458.9C818.2 460.2 811.7 462.7 807 464.5C802.3 466.3 795.8 468.8 792.5 470C789.2 471.2 784.1 473.3 781.1 474.7C778.2 476 773.5 477.8 770.6 478.5C755.6 482.4 749.9 483.8 744.5 485C741.2 485.7 737.1 486.6 735.5 487C733.9 487.5 729.6 488.1 726 488.4C722.4 488.8 716.8 489.5 713.5 490C707.9 490.9 704.5 491.3 681.5 494C672.5 495.1 648.5 496.4 609.5 498.1C598 498.6 568.5 499.2 544 499.5C519.5 499.8 458.1 500.5 407.5 501.1C356.9 501.8 279.1 502.4 234.5 502.6C123.7 503.1 29 504.2 29 505C29 506.6 84.9 508.9 142 509.6C158.8 509.9 192.1 510.5 216 511.1C272.7 512.5 346 513.5 476.5 514.9C534.8 515.4 590.4 516.4 600.1 517.1C613.5 518 636.4 517.9 696.1 517C751.9 516.1 776.7 516.1 782 516.9C787.1 517.6 872.3 518 1047 518.2C1470.1 518.6 1633.9 520.3 1693.5 525C1704.5 525.8 1710.6 526.4 1733.5 529C1746.2 530.4 1757.8 532.3 1771.5 535C1774.8 535.7 1779.5 536.6 1782 537.1C1786.6 537.9 1792.4 539.2 1799.5 540.8C1826.9 547.1 1845.1 559.9 1854.4 579.2C1858.4 587.6 1858.9 589.7 1860 600.1C1861.2 612.1 1860.3 628.2 1857.9 637.5C1857.3 639.7 1856.4 643.3 1855.8 645.5C1847 681.1 1826 726.1 1800.1 764.9C1788.8 781.8 1788.9 781.7 1780.4 792.2C1759.8 817.4 1735.7 842.1 1719 855C1716.6 856.9 1713.5 859.5 1712 860.7C1689.9 879.4 1640.2 909.9 1611.6 922.2C1589.3 931.8 1563.2 941.6 1550.2 945.1C1546.1 946.3 1540.4 947.9 1536.2 949.1C1530.1 950.8 1525.5 952 1520.5 953.1C1517.8 953.7 1513.7 954.6 1511.5 955.2C1479 963 1420.9 966.5 1380 963.2C1360.3 961.5 1344.2 959.6 1338 958C1336.1 957.5 1331.8 956.6 1328.5 956C1325.2 955.4 1320.9 954.5 1319 954C1317.1 953.5 1313.2 952.6 1310.5 951.9C1274.5 943.5 1229.3 925.1 1192.8 904.1C1190.7 903 1187.5 901.2 1185.8 900.1C1170.5 891.4 1162.3 885.7 1138.4 867.5C1114.8 849.5 1086.5 822.7 1071.1 803.6C1050.8 778.4 1035.8 758.2 1029.4 747.3C1026.8 743 1024 738.4 1023 737C1012.5 722.1 974.1 647.3 969.5 632.7C967.8 627.1 965.6 624.1 964.3 625.4C963.9 625.8 964.2 628 964.9 630.3C965.6 632.6 967 638.3 968.1 643C975.4 675.3 988.9 709.8 1007 742.7C1017 760.8 1018.9 763.9 1031.6 783C1045.8 804.2 1046.3 804.8 1067.6 829.8C1077.1 840.9 1105.8 869.5 1116.8 878.8C1122.7 883.9 1124.8 885.5 1138.4 895.8C1146.9 902.3 1176.5 922 1177.7 922C1178 922 1179.5 922.9 1181 924C1187.5 928.6 1224.9 947.7 1239.7 953.9C1256.1 960.8 1276.4 968.1 1290 972C1299.3 974.7 1301.6 975.3 1304 976C1305.4 976.5 1308.8 977.3 1311.5 978C1314.2 978.6 1318.1 979.5 1320 980C1324.1 981 1333 982.7 1338 983.5C1339.9 983.8 1344.4 984.5 1348 985C1397.3 993.1 1455.3 992.3 1501.5 983C1504.2 982.5 1508.8 981.6 1511.5 981C1524.7 978.5 1533.5 976.4 1545.8 972.9C1547.5 972.4 1550.5 971.6 1552.2 971.1C1567.7 966.8 1590.9 958.2 1617.5 946.7C1636.5 938.6 1664.7 922.9 1687.4 907.7C1731.4 878.4 1768.7 842.8 1805.8 794.8C1812.1 786.7 1838 748.1 1838 747C1838 746.5 1839.4 743.7 1841.1 740.8C1863.1 703.7 1881 656.9 1885.1 625.8C1886.6 614.8 1886.6 593.1 1885.1 585.2C1879.7 556.3 1862.5 536 1832.3 522.7C1823.6 518.9 1809.1 513.9 1801.5 512.1C1798.8 511.4 1794.9 510.5 1793 510C1791.1 509.5 1787.7 508.8 1785.5 508.5C1783.3 508.1 1779.2 507.4 1776.5 506.9C1754.6 503 1738.1 500.8 1717.5 498.9C1711.5 498.4 1701.5 497.4 1695.5 496.8C1665 493.7 787.5 496.2 778.3 499.4C776.8 500 775.6 499.6 774.1 498.1C770.1 494.1 772.4 491.4 781.5 489.5C792.7 487.1 812.2 478.7 825.9 470.3C843.1 459.7 867.2 441.6 868.4 438.4C869.7 435 869.1 435.2 860.5 440.2M1969.5 473.1C1968.5 474.7 1967.9 474.4 2001.5 489C2003.7 490 2007.5 491.4 2010 492.3C2012.5 493.1 2017 494.8 2020 496C2023 497.3 2028.2 498.9 2031.5 499.7C2034.8 500.5 2039.3 501.5 2041.5 502.1C2043.7 502.6 2047.8 503.5 2050.5 504C2053.2 504.5 2057.5 505.4 2060 506C2083.9 511.3 2101.9 513.8 2135.5 516.2C2169.6 518.7 2441.9 516.7 2580.5 512.9C2604.7 512.3 2637.6 511.6 2653.5 511.5C2679 511.3 2703 510.8 2790.8 508.4C2802.4 508 2812 507.4 2812 507C2812 505.5 2778.1 504.7 2694.5 504.4C2646.7 504.2 2549.4 503.5 2478.5 502.8C2407.6 502.1 2336.9 501.5 2321.5 501.4C2276.1 501.2 2177.4 498.3 2137.5 496.1C2106.9 494.3 2075.4 491.4 2052.5 488.1C2048.7 487.5 2042 486.6 2037.8 486.1C2033.5 485.5 2029.2 484.6 2028.1 484.1C2027 483.5 2024.6 483 2022.7 483C2020.8 483 2018 482.6 2016.4 482.1C2014.8 481.6 2010.8 480.7 2007.5 480C1999.9 478.5 1990.7 476.3 1982.5 474C1976.5 472.3 1970.2 471.9 1969.5 473.1", "name": "M173 341.5C170.8 342.3 169.2 343.7 168.5 345.4C167.1 349.4 170.1 351.8 178.1 353.1C186.9 354.5 187.8 354.8 189.7 357.6C191.8 360.9 192.8 378.3 191.5 388.1C191.1 391 191.3 393.6 192 394.9C192.9 396.6 192.8 398.2 191.5 402.1C190.3 405.6 190 408.5 190.5 411.3C192.1 420.5 191.9 429.1 190.1 433.3C188.5 437 187.7 437.7 183.6 438.8C181.1 439.4 177.2 440 175.1 440C168.3 440 165.8 445.6 170.5 450C173 452.4 173.1 452.4 198 452.4C224.6 452.4 226.5 452.1 229.1 447.4C231.2 443.4 227.3 440.4 218.5 439C207.9 437.3 207.7 437 207.8 420.2C207.8 405.5 208.4 403 212.6 401.1C216.3 399.4 263.1 399.7 265.5 401.4C267.4 402.7 267.5 403.8 267.4 418.8C267.3 427.6 266.9 435.3 266.5 435.9C265.3 438 258.8 440 253.4 440C245.7 440 242.6 444.8 246.9 450.1L248.8 452.5 274 452.2C302 451.9 304 451.5 304 445.8C304 441.3 301.8 439.8 294.7 439.5C281.4 439 281.9 440.6 281.8 396.6C281.8 367.9 282.1 359.8 283.1 358.1C284.9 355.3 290 353 294.7 353C300.7 353 303.5 351.1 303.5 347C303.5 341.1 301.1 340.6 275 340.4C251 340.2 247 340.7 244.9 344.7C243.9 346.5 243.9 347.5 245 349.5C246.3 352 247.1 352.2 257 353.5C259.5 353.8 262.8 355.1 264.3 356.3L267.1 358.5 267.3 372.5L267.5 386.4 264.2 388.3C261.2 390.1 258.7 390.3 239.7 390.4C214.7 390.6 212.8 390.4 209.6 387.5C207.3 385.3 207.2 385.1 207.7 371.9C208.2 360.2 208.5 358.2 210.3 356.2C211.4 355 213.1 354 214.1 354C215.1 354 216.2 353.6 216.5 353C216.8 352.4 219.3 352 221.9 352C225.3 352 227.2 351.5 228.3 350.2C233.6 344.3 225.1 339.2 212.4 340.5C205 341.2 202 341.2 186.5 340.6C179.9 340.3 175.3 340.6 173 341.5M463 341C461.6 341.4 458.5 342.3 456 343C444.9 346.1 441.6 347.5 436.9 351.5C435 353.1 431.4 355.9 428.9 357.6C422.8 361.8 415.3 372.5 412.5 381.3C408.5 393.4 409.6 408.5 414.6 410.4C415.8 410.9 416 411.8 415.5 414.8C415 418.2 415.5 419.4 421.2 427.9C426 435 428.6 437.8 432 439.7C434.5 441.1 438.1 443.4 440 444.8C445.2 448.9 448.4 450.1 461.2 452.9C472.5 455.5 490.1 452.6 503.6 445.9C507.7 443.8 526 426 526 424C526 423.4 526.9 421.1 527.9 418.7C530.6 412.7 531.2 411 532.2 406C533.9 398.2 534.3 390.9 533.1 389.7C532.5 389.1 532 387.6 532 386.4C532 385.2 530.6 381.6 529 378.5C527.4 375.4 526 371.7 526 370.3C526 367.4 511.1 352 508.2 352C507.8 352 506 350.7 504.1 349.1C500.1 345.7 498 344.6 492.5 343.2C490.3 342.6 486.6 341.7 484.4 341.1C479.7 339.8 466.7 339.8 463 341M650.6 341C643.5 341.4 641.5 341.9 640.4 343.5C636.9 348.2 640.2 352 647.8 352C652.2 352 653.3 352.5 656.4 355.4C658.4 357.2 660 359.6 660.1 360.6C660.1 361.7 660.4 365.4 660.7 369C661.2 375.9 661.3 382.1 661 391C660.7 401.2 660.7 415 661 422.8C661.1 426.5 659.7 434.2 658.5 436C656.9 438.5 652.3 440 646.6 440C642.4 440 640.8 440.5 638.6 442.5C635.4 445.4 635.3 447 638.2 449.7C640.3 451.6 642.1 451.8 663.5 452.2C690.4 452.7 692.6 452.5 695.4 448.7C697.3 446.1 697.3 445.7 696 443.2C694.4 440.5 693.8 440.3 681.8 438.6C675.1 437.6 674.7 436.5 674.9 418.6C675.1 398.8 674.3 399.7 691.5 400.3C705.8 400.8 710.4 401.8 714.9 405.6C719.8 409.7 722.1 415.7 722.9 427.2C723.9 440.2 725.6 443.7 732.9 448.7C738.2 452.3 739 452.5 746.1 452.5C754.5 452.5 759.4 450 762.5 444C764.7 439.7 764.5 432.7 762 430.5C759.2 428 754.6 429.5 754.2 433C753.4 440.3 747.7 442.5 742.7 437.5C740.3 435 739.8 433.5 738.1 423.5C736.3 413.1 733.5 408.1 726.6 403C721.4 399 720.9 397.3 724.8 396.4C730.8 394.9 738.6 390.5 742.6 386.4C751.8 376.7 751.8 365.9 742.5 354.9C735.1 346.1 728.2 342.7 716 341.6C713 341.3 709 340.8 707.2 340.4C705.1 340 701.8 340.4 698.4 341.5C693.4 343.1 692.5 343.1 688.7 341.7C684.3 340.1 668.3 339.8 650.6 341M894.5 340.9C879 341.6 878 341.9 878 346C878 350.1 882 352 890.7 352.1C901.1 352.2 903.3 353.9 904.3 362.6C904.8 366.4 905.1 372.4 904.9 376C904.8 379.6 904.8 384.4 904.8 386.8C905 391.8 905 392 904.5 416.4C903.9 440.5 904.4 439.8 886.5 441.7C878.8 442.5 875.7 446.6 879.9 450.4C881.6 451.9 885.1 452.1 912.4 452.2L943.1 452.3 945.5 450C948.5 447.2 948.6 446.6 946 444C944.5 442.5 942.7 442 938.9 442C933 442 926.3 440.3 923.8 438.2C922.1 436.8 921.9 432.9 921 389C920.7 375.9 921.7 360.3 922.9 357.9C924.7 354.2 929.6 352.1 937.4 351.5C948 350.7 951.9 348 948.6 343.7C947.6 342.4 945.4 341.8 940.3 341.4C930.3 340.7 929 340.6 924 340.8C921.5 340.9 917 340.8 914 340.6C911 340.4 902.2 340.6 894.5 340.9M1089.5 341.1C1087.3 341.5 1083.5 341.6 1081 341.3C1077 340.8 1076 341.2 1073.1 343.6C1070.1 346.1 1069.9 346.7 1070.6 349.9C1071 351.9 1071.4 358.2 1071.5 364C1071.8 378 1071.7 377.5 1074.4 378.9C1078.9 381.4 1084.2 375.7 1083.3 369.4C1082 360.8 1088.1 352 1095.4 352C1096.8 352 1098.2 351.5 1098.6 350.9C1099 350.2 1100.8 350.1 1103.4 350.5C1105.6 350.9 1109.9 351.1 1112.8 351.1C1115.6 351 1120.1 351 1122.8 350.9C1130.8 350.8 1139.2 352.4 1140.3 354.2C1141.4 355.9 1142.1 355.1 1123.4 375C1119.5 379.1 1115.7 384 1115 385.8C1114.3 387.6 1112.6 390 1111.1 391.1C1103.2 397.3 1098 402.6 1098 404.5C1098 405.6 1096.1 408.4 1093.8 410.6C1091.4 412.9 1088.2 416.1 1086.5 417.7C1080.1 423.9 1071.7 433.4 1070.4 435.9C1068.3 439.9 1068.6 446.3 1071.1 449.5C1073.3 452.2 1073.4 452.2 1081.9 451.6C1092.2 450.8 1094.3 450.8 1104 451.6C1108.8 452 1112.8 451.7 1115.2 450.9C1118.1 450 1119.3 450 1120.4 450.9C1121.3 451.7 1126.9 452 1138.1 452C1147.1 451.9 1158.2 451.9 1162.8 452L1171 452.1 1172.4 448.9C1173.3 446.8 1173.6 443.5 1173.2 439.4C1173 436 1173.3 430.3 1174 426.8C1176 415.6 1172.8 408 1166.1 408C1160.9 408 1158.5 412.1 1159.3 419.8C1160.3 429.1 1157 433 1144.9 436.9C1142.7 437.6 1133.3 438 1120.3 438C1100.8 438 1099.2 437.9 1097.5 436.1C1095.9 434.2 1095.9 434 1097.9 431.1C1099.1 429.5 1101.3 427.1 1102.8 425.8C1104.3 424.5 1108.4 419.6 1112 415C1119.5 405 1128.1 395.3 1140.4 382.6C1145.3 377.6 1153 369.7 1157.5 365C1168.7 353.4 1170.5 350.7 1169.4 346.7C1168.1 342.3 1162.9 339.8 1157.8 340.9C1155.6 341.4 1152.2 341.4 1149.5 340.8C1146.4 340.1 1143.3 340.2 1139.8 340.9C1136.9 341.6 1131.6 341.8 1127.6 341.4C1123.3 341.1 1118.7 341.3 1116 342C1110.5 343.5 1108.7 343.5 1103.5 342.2C1096.7 340.5 1093.7 340.3 1089.5 341.1M1339.5 341C1338.4 341.5 1335.8 341.9 1333.8 341.9C1331.8 342 1329.8 342.4 1329.5 343C1329.2 343.6 1327.8 344 1326.5 344C1325.2 344 1323.8 344.4 1323.5 345C1323.2 345.6 1322.2 346 1321.4 346C1318.8 346 1310.8 352 1303.5 359.4C1297.3 365.8 1294 370.9 1290.8 379C1290.2 380.4 1289.4 382.3 1288.9 383.2C1288.4 384.2 1288 390.1 1288 396.4C1288 406.2 1288.3 408.1 1290 410.3C1291.1 411.7 1292 413.7 1292 414.7C1292 420.2 1306 440 1309.9 440C1310.8 440 1313.4 441.8 1315.5 444C1317.6 446.2 1320 448 1320.7 448C1321.4 448 1322.8 448.4 1323.8 448.9C1335.9 455.1 1351.2 455.7 1368.5 450.8C1370.7 450.2 1372.9 449.3 1373.5 448.8C1374 448.4 1375 448 1375.8 448C1378.1 448 1385.8 442.1 1387.7 439C1388.6 437.3 1389.9 436 1390.5 436C1395.1 436 1406.4 416.8 1407.6 406.8C1409.3 392.5 1409.3 391.6 1406.5 384C1405.1 379.9 1403.5 374.6 1403.1 372.2C1402.3 368.1 1400.1 365 1392.8 358C1388.6 354 1377.3 346 1375.8 346C1375 346 1374 345.6 1373.5 345.2C1372.5 344.3 1368.2 343.1 1359.7 341.1C1354.2 339.8 1342.4 339.8 1339.5 341M1518 341.8C1511.2 345.1 1514 351.9 1522.2 352C1526.5 352 1533.4 355.4 1534.9 358.4C1535.8 360.2 1537.3 392.3 1537 404.5C1537 406.7 1537 411.4 1537 415C1537.3 435.1 1534.7 440 1523.5 440C1518.1 440 1516.9 440.4 1514.6 442.6C1511.4 445.9 1511.4 446.2 1514.4 449.7L1516.8 452.4 1541.1 452.2C1564.5 452 1565.4 451.9 1567.7 449.8C1572.2 445.6 1569.9 440 1563.6 440C1557.5 440 1550 438 1549 436C1548.4 435 1548 429.8 1548 424.5C1548 415.1 1547.1 411.3 1544.4 409.7C1542.3 408.5 1542.7 405.9 1545.6 401.6C1548 398 1548.2 397.3 1547.6 389.7C1546.4 374.4 1547.2 364 1549.6 364C1551.6 364 1562 375.4 1562 377.6C1562 378.4 1569.7 388.8 1572 391C1572.9 391.8 1574.2 393.9 1574.9 395.6C1575.6 397.4 1576.9 399.6 1577.9 400.6C1578.8 401.7 1582 406.1 1585 410.5C1587.9 414.9 1591.8 420.3 1593.5 422.5C1595.3 424.7 1599.2 430.6 1602.3 435.5C1610.9 449.3 1613.5 452 1619 452C1621.9 452 1624.4 451.3 1626 450C1628.4 448.2 1628.5 447.6 1628.2 440.3C1627.5 425 1627.6 404.4 1628.4 400.2C1629.1 396.8 1628.9 395.6 1627.5 394C1626.6 393 1626.1 391.6 1626.5 391C1626.9 390.3 1627.3 382.6 1627.4 373.8L1627.5 357.8 1630.6 355C1632.8 353.1 1635.4 352 1638.9 351.5C1646 350.5 1648.9 348.1 1647.1 344.7C1645.7 342 1641.6 340.8 1634.8 340.9C1632.7 341 1629.1 341 1626.8 340.9C1599.9 340.6 1593.7 341.2 1591.5 344.6C1590 346.9 1590 347.3 1591.5 349.6C1592.8 351.7 1593.8 352 1599.1 352C1610.4 352 1613.4 355.3 1614.4 368.5C1615.2 380.7 1616 386.3 1617.1 387.4C1618.2 388.6 1618.3 392 1617.2 392C1614.9 392 1614 396.1 1615.4 400.4C1616.9 404.8 1616.6 427.4 1615 426.8C1613.6 426.2 1604 414.7 1604 413.5C1604 412.8 1603.1 411.5 1602 410.5C1600.8 409.4 1600 407.4 1600 405.5C1600 402.9 1599 401.6 1593.8 397.5C1589 393.7 1587.4 391.6 1586.7 388.9C1586.2 386.9 1583.6 382.5 1580.9 379.1C1578.2 375.7 1576 372.2 1576 371.2C1576 370.3 1573.8 367.2 1571.2 364.5C1568.5 361.8 1564.2 356.3 1561.7 352.4C1559.1 348.5 1556.3 344.6 1555.3 343.7C1551.1 340 1524.6 338.6 1518 341.8M1908.7 342.2C1902.6 346.6 1907 352 1916.5 352C1927.7 352 1931.7 356.7 1930.6 368.7C1930.2 373.1 1930.4 377.6 1931 380.1C1932.8 386.5 1932.8 396.1 1931.2 399.4C1930.1 401.7 1929.9 405.1 1930.3 414.4C1931.1 435.2 1928.5 440 1916 440C1911.3 440 1909.8 440.4 1907.6 442.5C1904.3 445.5 1904.3 446.5 1907.6 449.5C1910.9 452.6 1905.7 452.3 1973.5 452.9C1997.3 453.1 2008.8 452.2 2011.8 450.1C2015.9 447.2 2016 446.7 2016.2 427.5C2016.4 410.9 2016.4 410.8 2014 408.8C2012.3 407.4 2010.7 407 2008.5 407.4C2003.7 408.4 2002 411.5 2002 419.4C2002 427.8 1999.3 434.2 1994.9 436.4C1989.4 439.2 1981.7 440.3 1976.5 439.2C1973.5 438.6 1970.8 438.5 1969.3 439.1C1965.7 440.5 1957.7 440.2 1953.8 438.6C1947.8 436.1 1947.5 435.1 1947.7 420.9C1947.9 411.8 1947.5 407.1 1946.5 404.7C1945.3 401.8 1945.3 401 1946.7 398.2C1948.1 395.3 1948.1 394.5 1946.6 389.7C1945.2 385.1 1945.1 383.8 1946.4 377.8C1947.3 373.3 1947.5 369.8 1947 367.3C1946.3 364.4 1946.5 362.6 1948 359.3C1950.3 354.1 1952.9 352.8 1962.9 352.1C1969.5 351.6 1970.5 351.2 1972.3 348.8C1974.3 346.2 1974.3 346 1972.6 344.1C1969.6 340.8 1962.7 340 1936.4 340.2C1913.3 340.3 1911.1 340.4 1908.7 342.2M2150.8 340.9C2135.7 341.6 2133.2 342.5 2134.3 347.2C2135.1 350.3 2139.9 352 2147.9 352C2157 352 2158.5 353.4 2159.5 362.3C2160 366.2 2160.3 371.1 2160.2 373C2160.1 374.9 2160 380.1 2160.1 384.5C2160.1 388.9 2160.1 394.5 2160 397C2160 399.5 2159.8 409.2 2159.7 418.7C2159.4 440.3 2159.8 439.8 2143 441.6C2134.7 442.5 2131.6 446.5 2136 450.5C2139 453.2 2196.2 453.2 2200.3 450.5C2205.6 447.1 2202.7 442.5 2194.5 441.7C2177.7 439.8 2178.1 440.5 2178.1 414.9C2178.1 403 2177.7 394.2 2177 393.1C2176.3 391.7 2176.3 390.3 2177.1 388.3C2177.7 386.7 2178.1 380.1 2178.1 373.2C2177.9 359 2178.9 356.1 2184.7 353.3C2186.8 352.4 2190.3 351.5 2192.5 351.5C2201 351.2 2204.5 348.6 2202 344C2200.9 341.9 2200.3 341.7 2192.5 341.5C2189.8 341.4 2182.3 341.1 2176 340.8C2169.7 340.5 2158.3 340.6 2150.8 340.9M2331.8 340.9C2323.8 341.6 2320 343.6 2320 347C2320 349.7 2323.4 352 2327.3 352C2331.2 352 2334.9 353.3 2339.2 356.3C2341.8 358 2342 358.7 2342 364.3C2342 367.7 2342.5 372.2 2343.1 374.3C2343.9 377.2 2343.8 379.4 2342.9 383C2341.7 387.9 2342.9 399.7 2345.2 404.2C2345.7 405.3 2345.3 407 2344 409.3C2342.2 412.4 2342.1 413.4 2343 420C2344.1 427.5 2343.1 434 2340.6 436.6C2338.9 438.3 2332.3 440 2327.4 440C2320.3 440 2317.7 445.5 2322.6 450.1L2325.2 452.5 2349.1 452.2C2375.7 452 2378 451.5 2378 446C2378 442.2 2374.6 440.2 2365.7 438.9C2356.4 437.5 2355.5 436.4 2355.8 425.7C2356 417.6 2354.7 410.7 2352.3 407.9C2350.9 406.2 2351.4 401.5 2353.1 400.4C2353.6 400.1 2354 392 2354 382.4C2354 362.5 2354.5 361.1 2360.2 367.6C2364.5 372.5 2368 377.6 2368 379.1C2368 379.7 2370.4 382.6 2373.4 385.6C2376.4 388.5 2379.7 392.6 2380.6 394.7C2381.6 396.8 2384.5 401.2 2387 404.5C2389.6 407.8 2394 414.1 2396.9 418.5C2399.9 422.9 2403.5 427.9 2405 429.5C2406.4 431.1 2409.6 435.7 2411.9 439.7C2418.2 450.3 2420.2 452 2426.4 452C2435.2 451.9 2436.3 450.3 2435.6 438.9C2433.7 409 2433.7 409.1 2435.4 405C2437.4 399.9 2437.4 396.1 2435.4 393.2C2434.6 392 2434.2 390.6 2434.5 390C2434.8 389.5 2435.3 382.2 2435.6 373.8C2435.9 361.3 2436.3 358.3 2437.7 356.7C2440.1 354.1 2445.5 352 2449.9 352C2454.3 352 2456 350.6 2456 346.8C2456 342.1 2451.1 339.7 2443 340.5C2439.4 340.8 2436.1 341 2435.5 341C2434.9 340.9 2427.5 340.6 2418.9 340.4L2403.4 339.8 2400.2 342.8C2396.5 346.3 2396.3 347 2398.9 350.1C2400.5 352.1 2401.8 352.5 2406.7 352.6C2418.3 352.9 2421.1 355.8 2421.6 368.3C2422.1 379.9 2422.6 382.7 2424.4 385.5C2426 387.9 2425.9 388.2 2423.8 391.9C2421.7 395.6 2421.6 396.1 2422.9 400.2C2423.7 402.6 2424.2 406.3 2424.2 408.5C2424.1 415.1 2422.8 426 2422.1 426C2419.4 425.9 2406 408.2 2406 404.6C2406 402.7 2405.8 402.5 2397.7 395.7C2393 391.7 2392 390.3 2392 387.7C2392 385.4 2390.7 382.9 2387.5 379C2385 376 2383 373 2383 372.3C2383 371.6 2380.1 367.8 2376.6 363.7C2373.1 359.7 2369.2 354.2 2368 351.6C2364.2 343.5 2360.3 341.7 2345 340.6C2342 340.4 2336 340.5 2331.8 340.9M2561.8 341.3C2552.5 343.7 2554.8 352 2564.7 352C2577.5 352 2581.4 356.9 2581.2 372.8C2581.1 376.2 2581.1 380.5 2581 382.2C2581 384 2581.2 388.4 2581.6 391.9C2582 395.9 2581.8 398.6 2581.1 399.3C2579.8 400.6 2579.7 409.9 2580.9 411.9C2581.4 412.6 2581.3 414.7 2580.7 416.7C2579.9 419.2 2580 421 2580.8 423.3C2581.7 425.8 2581.7 427.4 2580.8 430C2578.1 438.5 2576.8 439.3 2565.7 440.9C2561.9 441.4 2558.2 442.4 2557.4 443.1C2555.4 444.8 2555.7 448.4 2558.1 450.6C2560.5 452.7 2556.4 452.6 2624.4 452.2L2670.3 451.8 2673 449.2C2675.6 446.5 2675.6 446.3 2675.8 431.1C2676.1 413.8 2675.5 412 2669.5 412C2664.8 412 2662.9 414.7 2662 422.8C2660.5 436.7 2657.6 438.6 2636.5 440C2629.9 440.5 2620.7 441.1 2616 441.5C2608.4 442.2 2607 442 2602.8 440C2600.2 438.8 2597.6 437.2 2596.9 436.4C2595.4 434.6 2595.4 403.2 2596.9 401.7C2598.5 400.1 2613.6 399.6 2618.5 401C2623.9 402.5 2626 405.1 2626 410.1C2626 416.9 2635 420.9 2638.5 415.7C2639.8 413.7 2639.9 412.1 2639 405.4C2638.4 401.1 2637.9 396.4 2638 395C2638.2 385.7 2638.7 378.3 2639.4 376.8C2640.4 374.5 2636.7 371 2633.2 371C2628.4 371 2626 373.5 2626 378.5C2626 383.8 2624.6 387.1 2621.7 388.9C2618.7 390.8 2599.2 390.6 2597.2 388.6C2595.6 387 2594.7 362.3 2596 358.5C2596.9 356.2 2604.2 352 2607.3 352C2608.4 352 2610.9 352.5 2612.7 353.2C2615.4 354.2 2616.5 354.2 2618 353.2C2620.5 351.7 2648.6 351.5 2649.5 353C2649.8 353.6 2651.5 354 2653.2 354C2655.3 354 2657.1 354.9 2659.1 357.1C2661.8 360 2662 360.8 2662 368.1C2662 375.9 2662 376.1 2665.2 378C2668 379.7 2668.6 379.7 2671 378.5C2672.5 377.7 2674 376.5 2674.3 375.7C2675.2 373.4 2674 344.7 2673 343.5C2671.1 341.2 2664.5 339.8 2658.4 340.4C2652.5 341.1 2647.8 341.2 2635.2 340.8C2631.5 340.6 2622.9 340.7 2616 340.8C2609.1 341 2594.8 341 2584.3 340.8C2573.7 340.6 2563.6 340.9 2561.8 341.3M466 351C465.2 351.5 463.3 352 461.7 352C460.2 352 458.2 352.4 457.2 352.9C456.3 353.4 454.1 354.4 452.5 355.1C444.3 358.7 434 367.2 434 370.2C434 371.8 432.3 377.8 428.8 389C427.2 394 427.6 405.3 429.4 408.9C430.3 410.6 431 412.8 431 413.8C431 420 448.3 436.2 457.8 438.8C460.1 439.5 463.7 440.5 465.9 441.1C470.5 442.4 482.3 441.2 489.5 438.5C502.7 433.7 508.5 427.1 516.4 407.6C519.4 400.3 517.5 385.4 512.7 378.2C511.4 376.1 510 373.2 509.6 371.7C507.8 364.3 496.6 356.5 482.7 353C480.1 352.3 477.7 351.3 477.4 350.9C476.7 349.7 467.9 349.8 466 351M1344 351C1343.2 351.5 1341.3 352 1339.9 352C1334.5 352 1321.4 358.7 1314.8 364.8C1313.3 366.1 1311.2 369.8 1310 372.9C1308.8 376 1307.4 379.3 1306.9 380.2C1306.4 381.2 1306 384 1306 386.4C1306 388.9 1305.5 391.2 1304.9 391.6C1303.3 392.5 1305.1 409.2 1307.3 414C1309.1 418.1 1316 427.3 1319.8 430.7C1326.9 437.1 1343.1 442.8 1350.7 441.6C1352.8 441.3 1356.4 440.7 1358.8 440.4C1361.1 440 1363.3 439.3 1363.6 438.9C1363.9 438.4 1364.9 438 1365.8 438C1368.9 438 1378.7 431.1 1381.4 427C1393.4 408.8 1395.7 394.3 1388.8 380C1386.8 375.9 1384.3 370.4 1383.1 367.8C1380 360.9 1373.3 356.6 1360 353C1357.5 352.3 1354.5 351.4 1353.2 350.9C1350.2 349.7 1345.9 349.8 1344 351M691 352.1C674.5 354 674.2 354.4 674.3 371.9C674.4 385.1 674.8 386.8 678.7 388.8C681.5 390.4 706.7 390.7 710.6 389.3C712.2 388.7 715.5 387.6 718 386.9C731.4 383 738 371.1 731.8 362C729.1 358.3 721.9 354 718.2 354C717.2 354 716 353.6 715.5 353.1C714.1 351.9 698.7 351.2 691 352.1M1133 379C1133 379.6 1133.7 380 1134.5 380C1135.3 380 1136 379.6 1136 379C1136 378.4 1135.3 378 1134.5 378C1133.7 378 1133 378.4 1133 379M2595.1 394C2593.4 395 2594.4 398 2596.5 398C2597.3 398 2598 397.1 2598 396.1C2598 393.7 2596.8 392.9 2595.1 394M1096.2 417.2C1094.3 419.1 1094.8 420.2 1097.2 419.8C1098.5 419.6 1099.5 418.9 1099.5 418.1C1099.5 416.2 1097.7 415.7 1096.2 417.2M506.3 435.5C506 436.4 506 437.3 506.3 437.7C507.3 438.7 510 437.1 510 435.5C510 433.5 507.1 433.5 506.3 435.5M2647.1 445.4C2646.3 446.4 2646.2 447 2647 447.5C2647.5 447.8 2648.3 447.4 2648.6 446.5C2649.5 444.3 2648.5 443.6 2647.1 445.4", "line": "M1047 573.6C1039.2 577.1 1035.2 583.1 1037.3 588.2C1038.1 590 1039.3 592 1040.1 592.6C1043.3 595.3 1049.2 598 1051.8 598C1062.1 598.2 1070.4 602.8 1070.4 608.4C1070.4 615.9 1061.9 619.7 1051.6 616.8C1046.6 615.4 1042 611.4 1042 608.4C1042 605.8 1039.6 603.6 1037.5 604.4C1035.3 605.2 1035.3 621.5 1037.5 622.4C1039.6 623.2 1042 622.1 1042 620.4C1042 618.6 1043 618.6 1045.5 620.3C1046.6 621 1050.1 622.2 1053.2 623C1064.7 625.6 1078 618.1 1078 608.9C1078 599.8 1073.2 595.7 1060 593.5C1058.1 593.2 1054.9 592.6 1053 592.3C1044.8 591 1041.4 584.8 1046.3 580.2C1051.2 575.6 1067.9 578.4 1068 583.7C1068.1 586.4 1070.7 589.3 1072.5 588.7C1073.6 588.2 1074 586.5 1074 581C1074 573.4 1073 571.9 1069.1 573.9C1067.6 574.7 1065.9 574.7 1062.8 573.9C1055.8 572.1 1050.7 572 1047 573.6M1137.4 573.4C1132.7 575.1 1126.4 579.6 1123.4 583.3C1111.9 597.8 1120.6 617.9 1140.7 623C1154.8 626.6 1171 613.3 1171 598.1C1171 584.5 1158.1 571.7 1144.7 572.1C1142.4 572.2 1139.1 572.7 1137.4 573.4M1213.4 573.4C1210.7 575.4 1212.3 578 1216.2 578C1222.4 578 1222.5 578.3 1222.6 595.7C1222.6 616 1222.6 616 1218.5 616C1216.7 616 1214.2 616.9 1212.9 618C1210.7 619.8 1210.6 620.1 1212.2 621.3C1214.1 622.8 1255.7 623.5 1259.5 622C1261.6 621.2 1261.8 620.4 1262.2 612.8C1262.7 602.7 1262.5 601.8 1259.1 602.2C1256.8 602.5 1256.5 603 1256.2 607.2C1255.8 613.9 1252.2 616.4 1242.4 616.8C1231.9 617.4 1230.9 616.5 1230.8 607.7C1230.8 603.7 1230.7 596.2 1230.6 591C1230.4 579.6 1231.3 578 1237.7 578C1241.3 578 1242 577.7 1242 576C1242 573.4 1237.1 572.3 1224.9 572.2C1218.5 572.1 1214.6 572.6 1213.4 573.4M1301 573.5C1299.3 575.6 1300.5 578 1303.3 578C1307.2 578 1307.8 579.8 1307.9 592.5C1307.9 599.1 1307.9 606.4 1308 608.8C1308 612.4 1308.6 613.6 1312.4 617.4C1314.9 619.8 1318.1 622 1319.7 622.3C1321.2 622.6 1323.7 623.2 1325.2 623.6C1329.4 624.6 1336.8 621.9 1341.5 617.8C1346.5 613.3 1347.4 609.3 1347.1 591.8C1346.9 580.5 1347.8 578 1352.1 578C1354.3 578 1354.7 575.1 1352.8 573.2C1351.5 571.9 1343.8 571.7 1337.5 572.8C1332.4 573.7 1331.7 577.2 1336.5 578L1339.5 578.5 1339.8 594.9C1340 610.4 1339.9 611.4 1338 613.5C1332.8 619.1 1322.1 618.7 1317.9 612.8C1316.1 610.4 1316 608.6 1316.2 594.8L1316.5 579.5 1320 578.4C1324 577.1 1325 575.2 1322.4 573.3C1319.8 571.4 1302.7 571.5 1301 573.5M1396.4 573.9C1393.7 576.3 1392.1 588.2 1394 590.5C1397.1 594.2 1401 591.1 1400.8 585.2C1400.6 580.4 1403.4 578 1409 578C1412.3 578 1414 578.5 1414.3 579.4C1414.6 580.2 1414.9 588.6 1414.9 597.9C1415 616.5 1414.8 617 1408.7 617C1407.3 617 1405.6 617.7 1404.9 618.6C1402.5 621.5 1406.4 623.3 1413.7 622.7C1417.1 622.5 1421.8 622.6 1424.2 623C1427.3 623.6 1429.2 623.4 1431.3 622.3C1435.1 620.4 1434.3 618.8 1428.4 616.9L1423.5 615.3 1423.5 596.9L1423.5 578.5 1427.9 578.2C1433.3 577.8 1436 579.9 1436 584.5C1436 586.3 1436.9 588.8 1437.9 590.1L1439.9 592.5 1441.9 590.5C1443.8 588.7 1443.9 587.7 1443.4 582.1C1442.5 574.2 1440.4 571.7 1436 573.3C1433.9 574.1 1432.1 574.1 1429.8 573.4C1427.2 572.5 1415.9 572.4 1406 573.1C1405.2 573.2 1403.2 572.9 1401.5 572.6C1399.2 572 1398 572.3 1396.4 573.9M1488.9 573.6C1487 575.9 1489.6 577.9 1494.8 578.2L1499.5 578.5 1500.4 586.6C1500.9 591.1 1500.9 599.5 1500.5 605.4L1499.8 615.9 1496.2 616.6C1489.6 617.8 1486.6 620.9 1490.6 622.4C1494.2 623.8 1518.6 623 1520.6 621.5C1522.5 620 1522.5 620 1520.6 618.5C1519.5 617.7 1517.2 617 1515.6 617C1509.6 617 1509.6 616.8 1509.8 597.5C1509.9 587.8 1510.2 579.5 1510.5 579C1510.8 578.4 1513 578 1515.4 578C1521 578 1524.1 575.1 1520.2 573.5C1516.7 572 1490.1 572.2 1488.9 573.6M1586 573.2C1576.7 577.1 1573.6 579.3 1570.7 584C1563.7 595.2 1564.7 605.7 1573.5 614.5C1576.2 617.2 1579.6 620 1581 620.6C1586.1 622.9 1591.9 624.2 1594.4 623.6C1595.8 623.3 1598.2 622.7 1599.8 622.4C1603.9 621.4 1611.3 616.2 1613.6 612.7C1618.6 605 1619.4 593.2 1615.4 585.5C1610.4 575.8 1595.1 569.4 1586 573.2M1656.7 573.8C1654.7 576 1656.1 578 1659.7 578C1662.6 578 1662.7 578.7 1663.5 598.6C1664.1 616 1664 616.2 1658.7 617.5C1647.4 620.4 1663.6 624.8 1676.3 622.4C1681.6 621.3 1679.3 618.5 1671.2 616.4C1670.3 616.1 1670 612.1 1670 600.5C1670 585.1 1670.6 582.5 1673.1 587.2C1673.8 588.5 1676.7 593.1 1679.5 597.5C1682.3 601.9 1687.1 609.2 1690 613.8C1695.6 622.4 1698.1 624.1 1702 622C1703.8 621 1704.1 620.3 1703.6 617.5C1702.7 612.9 1702.7 584.1 1703.5 580.7C1704 578.8 1704.8 578 1706.5 578C1710 578 1711.9 575.1 1709.5 573.7C1706.5 572 1691.9 571.9 1689.6 573.6C1687.1 575.4 1689.1 578 1693 578C1696.8 578 1697 579 1697 594.6C1697 608.5 1696.3 610.5 1693.5 604.9C1689.8 597.9 1674 575.2 1671.6 573.7C1668 571.3 1658.9 571.4 1656.7 573.8M1764.5 573C1764.2 573.5 1763.2 574 1762.3 574C1757 574 1751 583.2 1753.1 588.3C1755.1 593.2 1762.5 597.6 1770 598.4C1781.2 599.5 1786 602.3 1786 607.6C1786 615.6 1775 620.4 1765.7 616.5C1762.1 615 1758 610.4 1758 607.8C1758 607.1 1757 605.9 1755.8 605.1C1753.9 603.9 1753.5 604 1752.3 605.6C1751.6 606.6 1751.2 608.1 1751.5 608.8C1751.8 609.6 1752 612.8 1752 616.1C1752 621.7 1752.1 622 1754.5 622C1755.8 622 1757.3 621.3 1757.8 620.4C1758.6 618.9 1759 618.9 1761.6 620.3C1766.2 622.7 1772.6 624.3 1775.2 623.7C1788.2 620.5 1791.5 617.8 1792.6 609.6C1793.4 603.8 1791 598.7 1786.4 596.5C1781.8 594.3 1772.7 592 1768.8 592C1765 592 1759 587.7 1759 584.9C1759 583.8 1760.2 581.8 1761.6 580.5C1767 575.5 1783 578.1 1783.8 584.1C1784.2 586.9 1786.6 589.1 1788.6 588.3C1789.6 587.9 1790 585.9 1790 580.9C1790 574.4 1789.9 574 1787.7 574C1786.4 574 1784.9 574.5 1784.3 575.1C1783.6 575.8 1782.6 575.9 1781.8 575.4C1777.2 572.4 1765.8 570.8 1764.5 573M1133.6 582.2C1124.7 590.8 1125 604.2 1134.2 613C1135.9 614.7 1138.1 616 1139.1 616C1140.1 616 1141.2 616.5 1141.5 617C1142.3 618.3 1145.2 618.3 1150.1 616.8C1159.7 613.7 1165.5 602 1162.4 591.4C1159.8 582.3 1153.8 578 1144 578C1138.3 578 1137.8 578.2 1133.6 582.2M1584.5 579.3C1580.2 581.9 1576.9 586.7 1575.1 592.7C1571.4 605.7 1584.5 620.4 1596.7 616.8C1606 614.1 1610.5 607.3 1610.4 596.4C1610.4 589.7 1610.1 588.7 1607.4 585.3C1602.9 579.8 1599.5 578.1 1592.5 578.1C1589.2 578.1 1585.6 578.7 1584.5 579.3"} };
+  const riseMake = () => {
+    const cv = $('rise'), c = cv.getContext('2d'), W = 2840, CX = 1416, CY = 504, FINE = 1.7;      // the middle of the ring; the logo is painted this many times finer than the screen, and laid from there: it then grows without a quiver
+    const grown = (z, w) => 1 / (1 - w / (0.55 + 1.7 * z)), sizeOf = (z, w) => grown(z, w) / grown(z, RISE.go);
+    let box = null, B = null, aside = null;
+    const sheet = (w, h) => { const x = document.createElement('canvas'); x.width = w; x.height = h; return x; };
+    // the canvas covers the logo and falls exactly on the pixels of the screen
+    const size = () => {
+      const r = logo.getBoundingClientRect(), d = window.devicePixelRatio || 1, x = Math.floor(r.left * d) - 2, y = Math.floor(r.top * d) - 2;
+      const w = cv.width = Math.ceil(r.right * d) + 2 - x, h = cv.height = Math.ceil(r.bottom * d) + 2 - y;
+      cv.style.left = x / d + 'px'; cv.style.top = y / d + 'px'; cv.style.width = w / d + 'px'; cv.style.height = h / d + 'px';
+      box = { w: w, h: h, k: r.width * d / W, x: r.left * d - x, y: r.top * d - y };
+      B = [['ring'], ['name', 'line']].map((l) => {
+        const b = sheet(Math.ceil(w * FINE), Math.ceil(h * FINE)), g = b.getContext('2d');
+        g.setTransform(box.k * FINE, 0, 0, box.k * FINE, box.x * FINE, box.y * FINE); g.fillStyle = '#fff';
+        l.forEach((n) => g.fill(new Path2D(RISE.shapes[n]), 'evenodd')); return b;
+      });
+      aside = sheet(w, h);
+    };
+    // the logo (0) or the name (1) at the size s, in the light a at t ms, on the canvas of g
+    const lay = (g, n, s, a, t) => {
+      const cx = box.x + box.k * CX, cy = box.y + box.k * CY, b = B[n];
+      g.drawImage(b, cx * (1 - s), cy * (1 - s), b.width / FINE * s, b.height / FINE * s);
+      if (t >= a[1] + a[2]) return;
+      const l = g.createLinearGradient(cx - box.k * CX * s, 0, cx + box.k * CX * s, 0);
+      for (let i = 0; i <= 24; i++) { const late = a[2] * Math.abs(i / 12 - 1); l.addColorStop(i / 24, 'rgba(0,0,0,' + smooth(t, a[0] + late, a[1] + late).toFixed(4) + ')'); }
+      g.globalCompositeOperation = 'destination-in'; g.fillStyle = l; g.fillRect(0, 0, box.w, box.h); g.globalCompositeOperation = 'source-over';
+    };
+    // the opening at t ms. The visitor has left at `left` ms: the light stays as it was then, while the usual fade takes everything away
+    const draw = (t, dimmed, left) => {
+      if (!box) size();
+      const w = RISE.go * (1 - Math.pow(1 - seg(t, 0, RISE.rest), 2)), l = left === undefined ? t : Math.min(t, left), x = smooth(l, RISE.rest, RISE.over);
+      c.clearRect(0, 0, box.w, box.h); c.globalAlpha = 1 - smooth(l, RISE.over, RISE.gone);
+      if (l > RISE.ring[0]) lay(c, 0, sizeOf(RISE.far, w), RISE.ring, l);
+      if (l >= RISE.name[1] + RISE.name[2]) lay(c, 1, sizeOf(RISE.near, w), RISE.name, l);
+      else if (l > RISE.name[0]) { const g = aside.getContext('2d'); g.clearRect(0, 0, box.w, box.h); lay(g, 1, sizeOf(RISE.near, w), RISE.name, l); c.drawImage(aside, 0, 0); }
+      return [[x, 0], [x, 0], [x, 0]];                              // how much of each of the three pictures of the logo shows
+    };
+    return { draw: draw, ready: () => true, plain: () => {}, pace: () => {}, stale: () => { box = null; }, clear: () => { box = B = aside = null; cv.width = cv.height = 1; } };
+  };
+  // It is played once, by this clock. A visitor who leaves before its end is not held back: the light stays as it is, we still move forward
+  // a little, and the usual fade takes it all away (see `paint`).
+  const IN = { last: 6000, cue: 4700 };          // ms: how long it lasts; when the word "scroll" comes, without waiting for the very end
+  const intro = riseMake();
+  let introOn = false, introLeft, introT = -250, introLast = 0, introRaf = 0;
+  const introDraw = () => {
+    fogK = intro.draw(introT, 1, introLeft).map((v) => v[0]);
+    if (introLeft === undefined) { glintOff(); paint(1, 1, 1, 0); }
+  };
+  // nothing of it is left: the logo is its three pictures
+  const introOff = () => {
+    if (!introOn) return;
+    introOn = false; cancelAnimationFrame(introRaf);
+    intro.clear(); $('rise').style.display = 'none';
+    fogK = [1, 1, 1];
+  };
+  const introTick = (now) => {
+    introT = Math.min(IN.last, introT + (introLast ? Math.min(400, now - introLast) : 0));   // it keeps to the time, however slow the computer is
+    introLast = now;
+    introDraw();
+    if (introLeft === undefined && introT > IN.cue) cue.classList.add('on');
+    if (introT < IN.last) introRaf = requestAnimationFrame(introTick);
+    else if (introLeft === undefined) introEnd();
+  };
+  const introLeave = () => { if (introOn && introLeft === undefined) introLeft = introT; };
+  // nobody should stay stuck on a logo: the film starts by itself after a few seconds, once; before that, the word "scroll"
+  const alone = (ms) => { autoTimer = setTimeout(() => { if (!touched && cur === 0 && !moving) start(1); }, ms); };
+  const introEnd = () => {
+    introOff(); logoAt(0);
+    clearTimeout(cueTimer);
+    cueTimer = setTimeout(() => { if (!moving && cur === 0) cue.classList.add('on'); }, 400);
+    alone(3000);
+  };
+  const introStart = () => {
+    logo.style.animation = 'none';
+    if (reduce.matches || !mark.decode) return false;
+    introOn = true; fogK = [0, 0, 0];
+    glintOff(); paint(1, 1, 1, 0);
+    const late = new Promise((res, rej) => setTimeout(rej, 3500));   // the three pictures of the logo first; without them, no opening
+    Promise.race([Promise.all([mark, word, sol].map((im) => im.decode())), late]).then(() => {
+      if (introOn && introLeft === undefined) introRaf = requestAnimationFrame(introTick);
+    }).catch(() => { if (introOn && introLeft === undefined) introEnd(); });
+    return true;
+  };
+  window.addEventListener('resize', () => { if (introOn) intro.stale(); });
+  const openHref = (href) => {
+    try { const a = document.createElement('a'); a.href = href; a.style.display = 'none'; body.appendChild(a); a.click(); a.remove(); } catch (e) { /* no mail app answers: nothing more to do here */ }
+  };
+
+  // ---------- the three titles of the cruise shot ----------
+  // They are pictures laid over the film. A title rests at a point of the picture, which is a place on the deck of clouds just in
+  // front of the camera. The deck turns around the hole, so a title arrives along that circle (from the foot of the golden arc, along
+  // the horizon, then toward us, growing as 1 / distance) and brakes into place; when we leave it, it is carried on past the left of
+  // the camera. Going back, the same moves are played the other way. CAM is the camera of the cruise shot (same numbers as the renderer).
+  const TI = { 2: $('ti2'), 3: $('ti3'), 4: $('ti4') };
+  const CAM = { ro: [0.0, 0.135291, -7.598796], fw: [0.829038, -0.009954, 0.559104], rt: [0.559079, 0.034898, -0.828379], up: [-0.011265, 0.999341, 0.034497], fx: 0.50625, fy: 0.9, cx: 0.5, cy: 0.44 };
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // the road of a title resting at (X, Y) of the frame (fractions): gives [x, y, size] after a turn of deg degrees around the hole (positive = upstream)
+  const road = (X, Y) => {
+    const a = (X - CAM.cx) / CAM.fx, b = (CAM.cy - Y) / CAM.fy;
+    const d = [0, 1, 2].map((i) => CAM.fw[i] + CAM.rt[i] * a + CAM.up[i] * b);
+    if (d[1] > -0.02) return () => [X, Y, 1];                        // a title above the horizon is not on the deck: it stays where it is
+    const t = -CAM.ro[1] / d[1], px = CAM.ro[0] + d[0] * t, pz = CAM.ro[2] + d[2] * t;
+    const r = Math.hypot(px, pz), a0 = Math.atan2(pz, px);
+    const see = (ang) => { const v = [r * Math.cos(ang) - CAM.ro[0], -CAM.ro[1], r * Math.sin(ang) - CAM.ro[2]]; return [dot3(v, CAM.rt), dot3(v, CAM.up), dot3(v, CAM.fw)]; };
+    const z0 = see(a0)[2];
+    return (deg) => { const c = see(a0 + deg * Math.PI / 180); return c[2] <= z0 / 8 ? null : [CAM.cx + CAM.fx * c[0] / c[2], CAM.cy - CAM.fy * c[1] / c[2], z0 / c[2]]; };
+  };
+  const UP = 110;                                // a title arrives from this many degrees upstream: the foot of the golden arc
+  const TI_IN = 2100, TI_FIRST = 2700, TI_LEAD = 2.95;            // a title takes this long to come (ms); the first one sets off this many seconds before the approach ends (it lands a quarter of a second before the camera stops)
+  // How far along its way a title is at x of its time, 0..1. Far away it crawls; then its speed grows exponentially (it is multiplied
+  // by e every 1 / TI_K of the time) until, over the last TI_BRAKE of the time, it falls to nothing. A steady pace would make the
+  // disk look small: on a huge disk what is far hardly moves, and what is near rushes by.
+  const TI_K = 2.5, TI_BRAKE = 0.12;
+  const TI_TINY = 1.2;                           // far away a title is drawn smaller still than it would be seen (its size to this power): a pale speck that cannot be read, nothing added to it
+  const tiWay = (x) => {
+    const xb = 1 - TI_BRAKE, A = (u) => (Math.exp(TI_K * (u - xb)) - Math.exp(-TI_K * xb)) / TI_K, all = A(xb) + TI_BRAKE / 2;
+    if (x <= xb) return A(Math.max(0, x)) / all;
+    const u = Math.min(1, (x - xb) / TI_BRAKE);
+    return (A(xb) + TI_BRAKE * (u - u * u * u + u * u * u * u / 2)) / all;
+  };
+  // The camera of the approach (the flight that leads to the first title) at s of its way, 0..1: the same numbers as the renderer
+  // (shots.py: CAM1, CAMC, _mix). At s = 1 it is the camera of the cruise shot.
+  const RAD = Math.PI / 180;
+  const AIM_C = 56;                              // the cruise shot looks this many degrees to the right of the hole (renderer: shots.AIM_C)
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  // The road around the hole swings out to the right before it comes back to where the title rests. Over its last TI_BEND degrees the
+  // title keeps only part of that swing: it is drawn toward the straight line (as seen on screen) between there and its place.
+  const TI_BEND = 40, TI_STRAIGHT = 0.6;
+  const direct = (p, from, X, Y, deg) => {
+    if (!p || !from || deg <= 0 || deg >= TI_BEND) return p;
+    const u = clamp((p[2] - from[2]) / (1 - from[2]), 0, 1), k = TI_STRAIGHT * (1 - smooth(deg, TI_BEND * 0.45, TI_BEND));
+    return [p[0] + (from[0] + (X - from[0]) * u - p[0]) * k, p[1] + (from[1] + (Y - from[1]) * u - p[1]) * k, p[2]];
+  };
+  // how far along its road the camera of the approach is at each 32nd of the clip (shots.py, fa_prog: the ring moves at an even pace on screen)
+  const FA_PROG = [0,0.001911,0.008142,0.01932,0.0359,0.05823,0.08647,0.1206,0.1606,0.2059,0.2562,0.3104,0.3677,0.4268,0.4866,0.5456,0.6029,0.6573,0.7081,0.7547,0.7969,0.8346,0.8678,0.8966,0.9212,0.942,0.9591,0.9728,0.9834,0.9911,0.9963,0.9991,1];
+  const faProg = (u) => { const x = clamp(u, 0, 1) * 32, i = Math.min(31, Math.floor(x)); return FA_PROG[i] + (FA_PROG[i + 1] - FA_PROG[i]) * (x - i); };
+  const camAt = (s) => {
+    const d = 22 * Math.pow(7.6 / 22, s), el = (1.5 - 0.48 * s) * RAD, aim = AIM_C * s * RAD, roll = 2 * s * RAD, foc = 1.143 - 0.243 * s;
+    const ro = [0, d * Math.sin(el), -d * Math.cos(el)], fw = norm3(sub3([d * Math.tan(aim), 0, 0], ro));
+    const r0 = norm3(cross3([0, 1, 0], fw)), u0 = cross3(fw, r0), cr = Math.cos(roll), sr = Math.sin(roll);
+    return { ro: ro, fw: fw, rt: r0.map((v, i) => v * cr + u0[i] * sr), up: u0.map((v, i) => v * cr - r0[i] * sr), fx: foc * 0.5625, fy: foc, cx: 0.5, cy: 0.5 - 0.06 * s };
+  };
+  // the camera the film is seen through right now: that of the approach while it plays, else that of the cruise shot
+  const camNow = () => {
+    const m = moving;
+    if (m && m.playing === 'FA' && m.v && m.v.duration > 0) return camAt(faProg(m.v.currentTime / m.v.duration));
+    return CAM;
+  };
+  // a hand-driven animation, with the small part of the Web Animations interface used here: draw(x) is called with x from 0 to 1
+  const fly = (ms, draw, hold) => {
+    let t0 = performance.now(), rate = 1, acc = 0, id = 0, dead = false;
+    const a = {
+      cancel() { dead = true; cancelAnimationFrame(id); },
+      updatePlaybackRate(r) { const now = performance.now(); acc += (now - t0) * rate; t0 = now; rate = r; },
+      onfinish: null
+    };
+    const tick = () => {
+      if (dead) return;
+      const x = Math.min(1, (acc + (performance.now() - t0) * rate) / ms);
+      draw(x);
+      if (x < 1 || (hold && hold())) id = requestAnimationFrame(tick); else if (a.onfinish) a.onfinish();   // hold: it is there, but what it is drawn from still moves
+    };
+    id = requestAnimationFrame(tick);
+    return a;
+  };
+  // A title that comes: it is seen at once, tiny, far away on the disk at the foot of the golden arc; it crawls along the horizon,
+  // gathers speed faster and faster, rushes toward us and brakes into place at the very end (tiWay). It is a point of the disk, seen through the camera of the moment: during the
+  // approach it sits on the disk the camera is flying to.
+  const tiCome = (k, ms) => {
+    const el = TI[k], box = el.offsetParent || el.parentNode, W = box.clientWidth || 1, H = box.clientHeight || 1;
+    const X = (el.offsetLeft + el.offsetWidth / 2) / W, Y = (el.offsetTop + el.offsetHeight / 2) / H;
+    const a = (X - CAM.cx) / CAM.fx, b = (CAM.cy - Y) / CAM.fy;
+    const dir = [0, 1, 2].map((i) => CAM.fw[i] + CAM.rt[i] * a + CAM.up[i] * b);
+    if (dir[1] > -0.02) { el.style.opacity = '1'; el.style.transform = 'none'; return null; }   // not on the disk (tall windows): it is simply there
+    const t = -CAM.ro[1] / dir[1], px = CAM.ro[0] + dir[0] * t, pz = CAM.ro[2] + dir[2] * t;
+    const r = Math.hypot(px, pz), a0 = Math.atan2(pz, px);
+    const z0 = dot3([px - CAM.ro[0], -CAM.ro[1], pz - CAM.ro[2]], CAM.fw);
+    // where the point of the disk at this angle is seen through camera C: [x, y, size], or nothing when it is behind
+    const see = (C, ang) => {
+      const v = [r * Math.cos(ang) - C.ro[0], -C.ro[1], r * Math.sin(ang) - C.ro[2]], z = dot3(v, C.fw);
+      return z <= z0 / 40 ? null : [C.cx + C.fx * dot3(v, C.rt) / z, C.cy - C.fy * dot3(v, C.up) / z, z0 / z];
+    };
+    const bend = see(CAM, a0 + TI_BEND * RAD);
+    const draw = (x) => {
+      const deg = UP * (1 - tiWay(x)), ang = a0 + deg * RAD, A = see(camNow(), ang), B = direct(see(CAM, ang), bend, X, Y, deg);
+      // During the approach the camera still moves: far away the title is a point of the disk seen through it; for the end of
+      // its way it is on the road seen from the cruise shot, like the two other titles, so that it lands straight.
+      const w = smooth(x, 0.5, 0.82), p = A && B ? [A[0] + (B[0] - A[0]) * w, A[1] + (B[1] - A[1]) * w, A[2] + (B[2] - A[2]) * w] : (B || A);
+      if (!p) { el.style.opacity = '0'; return; }
+      const size = Math.pow(p[2], TI_TINY), seen = smooth(x, 0, 0.07);
+      el.style.transform = 'translate(' + ((p[0] - X) * W).toFixed(1) + 'px,' + ((p[1] - Y) * H).toFixed(1) + 'px) scale(' + size.toFixed(4) + ')';
+      el.style.opacity = seen.toFixed(3);
+    };
+    draw(0);
+    return fly(ms, draw);
+  };
+  const tiFrames = (k, type) => {
+    const el = TI[k], box = el.offsetParent || el.parentNode, W = box.clientWidth || 1, H = box.clientHeight || 1;
+    const X = (el.offsetLeft + el.offsetWidth / 2) / W, Y = (el.offsetTop + el.offsetHeight / 2) / H;
+    const at = road(X, Y);
+    let down = 0;                                // how far downstream it is carried before it has left the picture
+    while (down > -20) { const c = at(down - 0.25); if (!c || c[2] > 5) break; down -= 0.25; }
+    const f = [];
+    for (let i = 0; i <= 60; i++) {
+      const t = i / 60;
+      let deg, op, far = false;
+      if (type === 'inFar') { deg = UP * (1 - tiWay(t)); op = smooth(t, 0, 0.07); far = true; }       // (drawn by tiCome; kept for browsers without it)
+      else if (type === 'outFar') { deg = UP * (1 - tiWay(1 - t)); op = 1 - smooth(t, 0.5, 0.8); far = true; }   // the same way played backwards: it shoots off and is soon no more than a point
+      else if (type === 'outNear') { deg = down * Math.pow(t, 1.7); op = 1 - smooth(t, 0.5, 1); }     // is carried past the camera
+      else { deg = down * Math.pow(1 - t, 1.7); op = smooth(t, 0, 0.5); }                             // comes back from behind the camera
+      const c = (far ? direct(at(deg), at(TI_BEND), X, Y, deg) : at(deg)) || [X, Y, 1];
+      if (far) c[2] = Math.pow(c[2], TI_TINY);
+      f.push({ offset: t, transform: 'translate(' + ((c[0] - X) * W).toFixed(1) + 'px,' + ((c[1] - Y) * H).toFixed(1) + 'px) scale(' + c[2].toFixed(4) + ')', opacity: op.toFixed(3) });
+    }
+    return f;
+  };
+  const tiAnim = {};
+  const tiDrop = (k) => { if (tiAnim[k]) { const a = tiAnim[k]; tiAnim[k] = null; a.cancel(); } };
+  // no animation: title k in place, the others hidden (k = 0 hides them all)
+  const tiRest = (k) => Object.keys(TI).forEach((j) => { tiDrop(j); TI[j].style.opacity = Number(j) === k ? '1' : '0'; TI[j].style.transform = 'none'; });
+  const tiPlay = (k, type, ms, delay) => {
+    const el = TI[k], shown = type.charAt(0) === 'i';
+    if (!el) return;
+    tiDrop(k);
+    if (reduce.matches || !el.animate) { el.style.opacity = shown ? '1' : '0'; el.style.transform = 'none'; return; }
+    if (type === 'inFar') {
+      const c = tiAnim[k] = tiCome(k, ms);
+      if (c) c.onfinish = () => { if (tiAnim[k] !== c) return; el.style.opacity = '1'; el.style.transform = 'none'; tiAnim[k] = null; };
+      return;
+    }
+    const a = tiAnim[k] = el.animate(tiFrames(k, type), { duration: ms, delay: delay || 0, fill: 'both', easing: 'linear' });
+    a.onfinish = () => { if (tiAnim[k] !== a) return; el.style.opacity = shown ? '1' : '0'; el.style.transform = 'none'; tiDrop(k); };
+  };
+  const tiLeave = (k, type, ms) => {
+    const el = TI[k];
+    if (!el) return;
+    if (tiAnim[k] && el.animate) {                          // still arriving: no second flight, it fades where it is
+      const cs = getComputedStyle(el), tr = cs.transform, op = cs.opacity;
+      tiDrop(k);
+      el.style.transform = tr; el.style.opacity = op;
+      const f = tiAnim[k] = el.animate([{ opacity: op }, { opacity: 0 }], { duration: 160, fill: 'both', easing: 'linear' });
+      f.onfinish = () => { if (tiAnim[k] !== f) return; el.style.opacity = '0'; el.style.transform = 'none'; tiDrop(k); };
+      return;
+    }
+    if (el.style.opacity !== '1') return;                   // not on screen
+    tiPlay(k, type, ms, 0);
+  };
+  const tiHurry = (r) => Object.keys(tiAnim).forEach((k) => { const a = tiAnim[k]; if (a && a.updatePlaybackRate) a.updatePlaybackRate(r); });
+
+  // ---------- state ----------
+  let cur = 0;          // step the visitor is on (or has just left)
+  let moving = null;    // the flight (or the change of title) in progress, if any
+  let queued = 0;       // one more step asked for during a flight (+1 or -1)
+  let raf = 0, autoTimer = 0, cueTimer = 0, touched = false, loopTok = 0, jumpTok = 0, rateTimers = [];
+
+  // ---------- the button of the last step: a small black hole ----------
+  // It is black inside. Around it, a thin ring of light and a gas that turns, as around the hole of the film. It lights up when the words
+  // come: the light sets off from the top, runs down both sides and closes at the bottom. Under the pointer it gets stronger and faster.
+  // Drawn by the graphics card on the canvas `halo`, only while the step is there; without it the button keeps its golden outline (see
+  // the styles).
+  const HALO = { wait: 260, run: 950, turn: 7.5 };               // ms before the light sets off, and until it closes; s for one turn of the brightest part
+  const halo = (() => {
+    const b = $('crossbtn'), cv = $('halo'), names = ['uP', 'uT', 'uK'];
+    let gl, U = {}, raf = 0, on = false, t0 = 0, last = 0, flow = 0, hot = 0, want = 0, offTimer = 0;
+    const VS = '#version 300 es\nin vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }';
+    const FS = `#version 300 es
+      precision highp float;
+      uniform vec4 uP;            // the button: half of its straight part, its radius (px); the canvas: px per pixel, size of a px of the design
+      uniform vec4 uT;            // how far the gas has flowed (s); how far the light has run (0: at the top, 1: closed); the flash; the pointer is on it
+      uniform vec2 uK;            // centre of the canvas (pixels)
+      out vec4 o;
+      float h(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+      float n(vec2 p, float w) {                                   // soft noise that closes on itself after w along x
+        vec2 i = floor(p), f = p - i; f = f * f * (3. - 2. * f); float a = mod(i.x, w), c = mod(i.x + 1., w);
+        return mix(mix(h(vec2(a, i.y)), h(vec2(c, i.y)), f.x), mix(h(vec2(a, i.y + 1.)), h(vec2(c, i.y + 1.)), f.x), f.y);
+      }
+      void main() {
+        vec2 p = (gl_FragCoord.xy - uK) * uP.z; p.y = -p.y;
+        float c = uP.x, b = uP.y, u = uP.w, x = max(abs(p.x) - c, 0.), d = length(vec2(x, p.y)) - b, L = 4. * c + 6.28318 * b, s;
+        // s: the way along the outline to the nearest point, clockwise from the top
+        if (abs(p.x) <= c) s = p.y < 0. ? p.x : 2. * c + 3.14159 * b - p.x;
+        else if (p.x > 0.) s = c + b * atan(p.x - c, -p.y);
+        else s = 3. * c + 3.14159 * b + b * atan(-p.x - c, p.y);
+        s = mod(s, L);
+        float e = d / u, t = uT.x, k = s / L, q = min(k, 1. - k) * 2.;                           // q: 0 at the top, 1 at the bottom
+        // the gas: three sheets of streaks, the nearer the faster
+        float gas = 0.;
+        for (int i = 0; i < 3; i++) {
+          float f = float(i), w = 9. - 2. * f, v = (.105 - .025 * f) * w;
+          float a = n(vec2(k * w - v * t, e * (.42 - .08 * f) + f * 17.3), w), z = n(vec2(k * w * 3. - v * 3.3 * t, e * (.95 - .15 * f) + f * 41.7), w * 3.);
+          gas += smoothstep(.30, .92, .62 * a + .38 * z) * (.95 - .2 * f);
+        }
+        // brighter on one side, and that side turns
+        float turn = k - t / ${HALO.turn.toFixed(1)}, side = .55 + .85 * pow(.5 + .5 * cos(6.28318 * turn), 2.) + .45 * pow(.5 + .5 * cos(6.28318 * (turn * 2. + .31)), 4.);
+        float lit = smoothstep(-.02, .05, uT.y - q), head = exp(-pow((uT.y - q) / .035, 2.)) * step(uT.y, 1.03), air = smoothstep(1., .5, max(d, 0.) / (2. * b));   // (air: its light has died away before the edge of the canvas)
+        float far = max(e, 0.), thick = 6.5 + 5. * uT.w;
+        float I = 2.3 * exp(-e * e / 1.5) * (.55 + .6 * side)                                    // the ring of light
+          + 1.5 * smoothstep(-.3, 1.6, e) * exp(-far / thick) * gas * side                        // the gas
+          + ((.20 + .22 * uT.w) * exp(-far / 17.) * side + (.05 + .07 * uT.w) * exp(-far / 44.)) * smoothstep(-1., 1., e) * air   // its light in the air around
+          + (.16 + .16 * uT.w) * exp(min(e, 0.) / 5.5) * step(e, 0.) * side;                      // and a little inside
+        I = I * lit * (1. + .55 * uT.w + 1.5 * uT.z) + head * (3. * exp(-e * e / 3.) + .5 * exp(-far / 9.) * smoothstep(-2., 1., e));
+        vec3 col = 1. - exp(-I * vec3(1.18, .80, .45));
+        float black = smoothstep(.7, -.7, d), shade = .62 * exp(-far / 20.) * smoothstep(0., .5, uT.y) * air;
+        o = vec4(col, max(max(black * .96, shade), max(col.r, max(col.g, col.b))));
+      }`;
+    const make = () => {
+      gl = cv.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false });
+      if (!gl) return false;
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }, pr = gl.createProgram(), f = sh(gl.FRAGMENT_SHADER, FS);
+      gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, f); gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.log('the button: ' + gl.getShaderInfoLog(f)); return false; }
+      gl.useProgram(pr); names.forEach((k) => { U[k] = gl.getUniformLocation(pr, k); });
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      return true;
+    };
+    const draw = (ms) => {
+      const w = b.offsetWidth, hh = b.offsetHeight, k = Math.min(window.devicePixelRatio || 1, 2), W = Math.round((w + 2 * hh) * k), H = Math.round(3 * hh * k);   // as much room around the button as it is high
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      const x = seg(ms, HALO.wait, HALO.wait + HALO.run), run = reduce.matches ? 1.2 : 1.12 * x * x * (3 - 2 * x), z = ms - HALO.wait - HALO.run * 0.86;
+      gl.viewport(0, 0, W, H);
+      gl.uniform4f(U.uP, (w - hh) / 2, hh / 2, 1 / k, hh / 58); gl.uniform2f(U.uK, W / 2, H / 2);
+      gl.uniform4f(U.uT, flow, run - 0.06, reduce.matches || z < 0 ? 0 : smooth(z, 0, 90) * Math.exp(-Math.max(0, z - 90) / 330), hot);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    const tick = (now) => {
+      const dt = Math.min(60, now - last); last = now;
+      hot += (want - hot) * (1 - Math.exp(-dt / 140)); flow += dt / 1000 * (1 + 1.4 * hot);
+      draw(now - t0);
+      if (on) raf = requestAnimationFrame(tick);
+    };
+    const hover = (v) => () => { want = v; };
+    if (window.matchMedia('(hover:hover) and (pointer:fine)').matches) { b.addEventListener('pointerenter', hover(1)); b.addEventListener('pointerleave', hover(0)); }
+    b.addEventListener('focus', () => { if (b.matches(':focus-visible')) want = 1; }); b.addEventListener('blur', hover(0));
+    return {
+      on: () => {
+        clearTimeout(offTimer);
+        if (on) return;
+        if (gl === undefined) { let ok = false; try { ok = make(); } catch (e) { console.log(e.message); } if (!ok) gl = null; b.classList.toggle('lit', !!gl); cv.addEventListener('webglcontextlost', () => { gl = undefined; b.classList.remove('lit'); on = false; cancelAnimationFrame(raf); }, { once: true }); }
+        if (!gl) return;
+        t0 = last = performance.now();
+        if (reduce.matches) { flow = 2; draw(1e5); return; }
+        on = true; raf = requestAnimationFrame(tick);
+      },
+      off: () => { if (!on) return; clearTimeout(offTimer); offTimer = setTimeout(() => { on = false; cancelAnimationFrame(raf); }, 220); }   // once the words have faded
+    };
+  })();
+  let cueEarly = false;                          // "scroll" came with the tagline, before the camera stopped
+  const hideTexts = () => { cueEarly = false; steps.forEach((s) => s.classList.remove('on')); cue.classList.remove('on'); clearTimeout(cueTimer); halo.off(); };
+  const showTexts = (k) => { steps.forEach((s) => s.classList.toggle('on', Number(s.getAttribute('data-s')) === k)); $('live').textContent = NAMES[k]; if (k === LAST) halo.on(); else halo.off(); };
+  // menu, dots and shadows follow the step the visitor is heading to
+  const aim = (k) => {
+    body.setAttribute('data-step', String(dark(k) ? 0 : k));
+    document.querySelectorAll('#dots button').forEach((b) => b.setAttribute('aria-current', String(Number(b.getAttribute('data-go')) === k)));
+  };
+  const setStep = (k, passing) => {
+    cur = k;
+    aim(k);
+    if (k !== 7) termStop();
+    if (k !== 0) introOff();
+    if (passing) return;                                    // another move starts at once: no texts for this stop
+    if (k !== 6) fogOff();
+    if (k === 6 && fogging) fogTimer = setTimeout(() => { if (cur === 6 && !moving) showTexts(6); }, FOG_MS * 0.86);
+    else if (k === LAST) callLater(); else showTexts(k);         // the call of the last step waits for the camera to have stopped
+    if (k === 1 && cueEarly) cueEarly = false;                    // it is there already, or on its way
+    else {
+      clearTimeout(cueTimer);
+      cue.classList.remove('on');
+      if (isLogo(k) || k === 1 || k === LAST) cueTimer = setTimeout(() => { if (!moving && cur === k && !introOn) cue.classList.add('on'); }, k === 6 && fogging ? FOG_MS + 900 : k === 1 ? CUE1 : 3200);   // there is more below
+    }
+    if (k === 7) termRun();
+  };
+
+  // ---------- the two clip players ----------
+  const holding = (n) => clips.find((v) => v.getAttribute('data-n') === n);
+  const put = (v, n) => { if (v.getAttribute('data-n') !== n || better(v)) hold(v, n); };
+  // get these clips ready to start at once, without touching the one that is playing
+  const busy = (x) => moving && (moving.v === x || x.getAttribute('data-n') === moving.n);
+  const arm = (names) => names.forEach((n) => films.when(n).then(() => {
+    const w = holding(n);
+    if (w) { if (better(w) && !busy(w)) hold(w, n); return; }
+    const v = clips.find((x) => !busy(x) && !names.includes(x.getAttribute('data-n')));
+    if (v) put(v, n);
+  }));
+
+  // ---------- the loop of a step, placed under the clip that flies to it ----------
+  const playLoop = () => { if (!reduce.matches && !document.hidden) quiet(vL.play()); };
+  const resting = () => !moving && cur >= 1 && cur <= LAST;
+  // a film has just come (in one size or the other): an idle player that holds it takes the better one
+  films.fresh = (n) => clips.forEach((v) => { if (v.getAttribute('data-n') === n && !busy(v) && better(v)) hold(v, n); });
+  // The loop on screen is the small film, and the large one has come. The spare player, over it, takes the large one, falls in step with it,
+  // melts in, and the two change roles: the picture gets sharper, and nothing else is seen.
+  let sharp = false, sharpTok = 0;
+  const sharpen = () => {
+    const a = vL, b = spare, n = a.getAttribute('data-n'), D = a.duration, calm = () => vL === a && resting() && loopOf(cur) === n && a.getAttribute('data-n') === n && !a.paused && a.playbackRate === 1 && !document.hidden;
+    if (sharp || !n || !(D > 0) || a.style.opacity !== '1' || !better(a) || films.best(n) !== 1 || reduce.matches || !calm()) return;
+    sharp = true;
+    const tok = ++sharpTok, t0 = performance.now(), rest = (v) => { v.pause(); v.style.transition = 'none'; v.style.opacity = '0'; v.removeAttribute('data-n'); v.removeAttribute('src'); v.load(); }, end = (v) => { rest(v); sharp = false; };
+    const gap = () => ((b.currentTime - a.currentTime) % D + 1.5 * D) % D - D / 2;       // how far ahead of the small one it is, in seconds
+    let at = 0, ok = 0;
+    b.style.transition = 'none'; b.style.opacity = '0'; b.style.transform = ''; b.playbackRate = 1;
+    b.addEventListener('loadeddata', () => {
+      if (tok !== sharpTok) return;
+      b.addEventListener('seeked', () => { if (at === 0) at = 1; }, { once: true });
+      try { b.currentTime = (a.currentTime + 0.4) % D; } catch (e) { at = 1; }
+    }, { once: true });
+    hold(b, n);
+    const tick = (now) => {
+      if (!calm() || now - t0 > 9000) { end(b); return; }
+      if (at === 1 && gap() < 0.05) { at = 2; quiet(b.play()); }
+      else if (at === 2 && b.currentTime > 0 && !b.paused) {
+        const g = gap();
+        if (Math.abs(g) > 0.35) { end(b); return; }                // out of reach: another time
+        b.playbackRate = clamp(1 - g * 2.5, 0.7, 1.3); ok = Math.abs(g) < 0.011 ? ok + 1 : 0;
+        if (ok > 5) { at = 3; b.playbackRate = 1; b.style.transition = 'opacity 420ms linear'; b.style.opacity = '1'; setTimeout(() => {
+          if (!calm()) { end(b); return; }
+          vL = b; spare = a; b.style.transition = ''; b.after(a); end(a); a.style.transition = '';
+        }, 460); return; }
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  setInterval(sharpen, 700);
+  // A computer that cannot keep the pace of the large films gets the small ones, from the next piece on. It is measured on the loops, while
+  // nothing else happens: the share of the pictures that were dropped, over two seconds, twice in a row.
+  const lighten = () => { films.large(false); if (!moving) arm(leaving(cur)); };
+  let seen = null, late = 0;
+  setInterval(() => {
+    const q = vL.getAttribute('data-b') === '1' && films.large() && resting() && !vL.paused && !document.hidden && vL.getVideoPlaybackQuality ? vL.getVideoPlaybackQuality() : null, was = seen;
+    seen = q ? [q.totalVideoFrames, q.droppedVideoFrames, vL.getAttribute('data-n')] : null;
+    if (!q || !was || was[2] !== seen[2] || seen[0] - was[0] < 30) return;
+    late = (seen[1] - was[1]) / (seen[0] - was[0]) > 0.35 ? late + 1 : 0;
+    if (late > 1) lighten();
+  }, 2000);
+  // the clouds of the cruise shot speed up for a moment when we move on to the next title, and slow down when we go back
+  const cruiseRate = (dir) => {
+    rateTimers.forEach(clearTimeout); rateTimers = [];
+    const set = (r) => { try { vL.playbackRate = r; } catch (e) { /* stays at normal speed */ } };
+    if (!dir) { set(1); return; }
+    (dir > 0 ? [[0, 2.2], [1450, 2.6], [1980, 1.8], [2200, 1.35], [2450, 1]] : [[0, 0.45], [600, 0.62], [900, 0.82], [1150, 1]])
+      .forEach((s) => rateTimers.push(setTimeout(() => set(s[1]), s[0])));
+  };
+  // the loop must never stay frozen: start it again if the browser ignored the loop attribute or paused it on its own
+  [vL, spare].forEach((v) => v.addEventListener('ended', () => { if (v !== vL) return; try { vL.currentTime = 0; } catch (e) { /* it restarts from where it is */ } if (resting()) playLoop(); }));
+  setInterval(() => { if (resting() && vL.paused && vL.readyState >= 2 && vL.style.opacity === '1') playLoop(); }, 1200);
+  const land = (k) => { const on = vL.getAttribute('data-n') === loopOf(k); show(still, true); show(vL, on); if (on) playLoop(); };
+  const loopFor = (k, at, fresh) => {
+    const tok = ++loopTok;
+    const n = loopOf(k);
+    if (!n) { show(vL, false); show(still, false); vL.pause(); return Promise.resolve(); }
+    still.src = poster(n);
+    if (vL.getAttribute('data-n') === n && vL.readyState >= 2 && !(at > 0) && !(fresh && better(vL))) {
+      if (!fresh) return Promise.resolve();                 // the same shot is already running (the three services; tagline and contact)
+      // a clip lands on this loop (the opening played again): the loop must be on its first picture when the clip ends
+      return new Promise((res) => {
+        let done = false;
+        const fin = () => { if (!done) { done = true; res(); } };
+        vL.addEventListener('seeked', fin, { once: true });
+        try { vL.currentTime = 0; } catch (e) { fin(); }
+        setTimeout(fin, 1200);
+      });
+    }
+    return load(n).then(() => new Promise((res) => {
+      if (tok !== loopTok) { res(); return; }
+      let done = false;
+      const fin = () => { if (done) return; done = true; if (tok === loopTok && !moving && cur === k) land(k); res(); };
+      hold(vL, n);
+      vL.addEventListener('loadeddata', () => {
+        if (tok !== loopTok) return;
+        if (at > 0) { vL.addEventListener('seeked', fin, { once: true }); try { vL.currentTime = at; } catch (e) { fin(); } } else fin();
+      }, { once: true });
+      setTimeout(fin, 2000);
+    }));
+  };
+
+  // ---------- the loop under a flight that leaves the cruise shot ----------
+  // FB and FAr turn the camera at once, and in the cruise shot the hole is far to the left of the picture, where a small turn moves it
+  // a lot: during the melt the hole would be seen twice. So the loop underneath is warped as the camera of the clip turns (the camera
+  // hardly changes place in that time, so a turn alone describes it). TRACK is that camera every 60 ms:
+  // [right x 3, up x 3, forward x 3, lens, centre x, centre y].
+  const TRACK = {"FB":[[0.69453,0.0349,-0.71862,-0.01334,0.99928,0.03563,0.71934,-0.01515,0.69449,0.9,0.5,0.44],[0.69485,0.03488,-0.71831,-0.01334,0.99928,0.03561,0.71903,-0.01516,0.69481,0.90013,0.5,0.44],[0.69586,0.03482,-0.71733,-0.01333,0.99928,0.03557,0.71805,-0.01519,0.69582,0.90056,0.5,0.4401],[0.69763,0.03471,-0.71561,-0.01331,0.99928,0.03549,0.71633,-0.01524,0.6976,0.90131,0.5,0.4403],[0.70023,0.03455,-0.71309,-0.01328,0.99929,0.03538,0.7138,-0.01531,0.70018,0.9024,0.5,0.4406],[0.70367,0.03434,-0.70969,-0.01323,0.99929,0.03523,0.7104,-0.0154,0.70363,0.90387,0.5,0.441],[0.708,0.03407,-0.70539,-0.01318,0.9993,0.03505,0.70609,-0.01552,0.70795,0.90572,0.5,0.4414],[0.71322,0.03375,-0.70012,-0.0131,0.99931,0.03483,0.70081,-0.01566,0.71317,0.90796,0.5,0.442],[0.71934,0.03337,-0.69386,-0.01302,0.99932,0.03457,0.69454,-0.01583,0.71928,0.91061,0.5,0.4426],[0.72632,0.03293,-0.68657,-0.01291,0.99933,0.03427,0.68724,-0.01603,0.72626,0.91367,0.5,0.4434],[0.73414,0.03243,-0.67822,-0.01279,0.99934,0.03394,0.67887,-0.01624,0.73407,0.91714,0.5,0.4442],[0.74277,0.03188,-0.66879,-0.01265,0.99936,0.03359,0.66943,-0.01649,0.74269,0.92101,0.5,0.4452],[0.75213,0.03127,-0.65827,-0.01249,0.99937,0.0332,0.65889,-0.01675,0.75205,0.92527,0.5,0.4462],[0.76218,0.0306,-0.64665,-0.0123,0.99939,0.03279,0.64725,-0.01704,0.76208,0.92993,0.5,0.4474],[0.77282,0.02988,-0.63392,-0.01209,0.9994,0.03236,0.63451,-0.01735,0.77272,0.93495,0.5,0.4486],[0.78399,0.0291,-0.62009,-0.01186,0.99942,0.03192,0.62066,-0.01767,0.78388,0.94034,0.5,0.45]],"FAr":[[0.69453,0.0349,-0.71862,-0.01334,0.99928,0.03563,0.71934,-0.01515,0.69449,0.9,0.5,0.44],[0.69467,0.03489,-0.71848,-0.01334,0.99928,0.03562,0.71921,-0.01516,0.69463,0.90006,0.5,0.44],[0.6951,0.03486,-0.71807,-0.01334,0.99928,0.0356,0.71879,-0.01517,0.69506,0.90024,0.5,0.4401],[0.69584,0.03482,-0.71735,-0.01333,0.99928,0.03557,0.71807,-0.01519,0.6958,0.90055,0.5,0.4401],[0.69692,0.03475,-0.7163,-0.01332,0.99928,0.03552,0.71702,-0.01522,0.69689,0.90101,0.5,0.4402],[0.69837,0.03466,-0.7149,-0.0133,0.99928,0.03546,0.71561,-0.01526,0.69833,0.90162,0.5,0.4404],[0.70019,0.03455,-0.71312,-0.01328,0.99929,0.03538,0.71383,-0.01531,0.70015,0.90239,0.5,0.4406],[0.70241,0.03442,-0.71094,-0.01325,0.99929,0.03529,0.71165,-0.01537,0.70237,0.90333,0.5,0.4408],[0.70503,0.03426,-0.70835,-0.01321,0.99929,0.03517,0.70905,-0.01544,0.70499,0.90445,0.5,0.4411],[0.70808,0.03407,-0.70531,-0.01317,0.9993,0.03504,0.70601,-0.01552,0.70803,0.90575,0.5,0.4414],[0.71154,0.03386,-0.70183,-0.01313,0.9993,0.0349,0.70252,-0.01562,0.71149,0.90724,0.5,0.4418],[0.71544,0.03361,-0.69786,-0.01307,0.99931,0.03473,0.69855,-0.01572,0.71539,0.90892,0.5,0.4422],[0.71978,0.03334,-0.6934,-0.01301,0.99932,0.03455,0.69408,-0.01584,0.71972,0.91081,0.5,0.4427],[0.72455,0.03304,-0.68843,-0.01294,0.99933,0.03435,0.6891,-0.01598,0.72449,0.91289,0.5,0.4432],[0.72976,0.03271,-0.68292,-0.01286,0.99933,0.03413,0.68359,-0.01612,0.72969,0.91519,0.5,0.4438],[0.7354,0.03235,-0.67686,-0.01277,0.99934,0.03389,0.67751,-0.01628,0.73533,0.9177,0.5,0.4444]]};
+  const mul3 = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  const trackAt = (name, ms) => {
+    const rows = TRACK[name], x = clamp(ms / 60, 0, rows.length - 1), i = Math.min(rows.length - 2, Math.floor(x)), t = x - i;
+    const c0 = rows[0], c1 = rows[i].map((v, j) => v + (rows[i + 1][j] - v) * t);
+    const W = vL.clientWidth, H = vL.clientHeight, f0 = c0[9] * H, f1 = c1[9] * H;
+    // a pixel of the loop -> the direction it shows -> the pixel of the clip that shows the same direction
+    const R = [0, 1, 2].map((a) => [0, 1, 2].map((b) => c1[a * 3] * c0[b * 3] + c1[a * 3 + 1] * c0[b * 3 + 1] + c1[a * 3 + 2] * c0[b * 3 + 2]));
+    const K0 = [[1 / f0, 0, -c0[10] * W / f0], [0, -1 / f0, c0[11] * H / f0], [0, 0, 1]], K1 = [[f1, 0, c1[10] * W], [0, -f1, c1[11] * H], [0, 0, 1]];
+    const M = mul3(K1, mul3(R, K0)), k = M[2][2];
+    vL.style.transform = 'matrix3d(' + [M[0][0] / k, M[1][0] / k, 0, M[2][0] / k, M[0][1] / k, M[1][1] / k, 0, M[2][1] / k, 0, 0, 1, 0, M[0][2] / k, M[1][2] / k, 0, 1].map((v) => v.toFixed(7)).join(',') + ')';
+  };
+
+  // ---------- a flight: one clip, or two in a row ----------
+  const settle = (k) => { setStep(k); setTimeout(() => { if (!moving && cur === k) arm(leaving(k)); }, 200); };
+  const arrive = () => {
+    const m = moving;
+    if (!m) return;
+    cancelAnimationFrame(raf); raf = 0;
+    const k = m.to;
+    if (k >= 1 && k <= LAST) land(k); else { show(still, false); show(vL, false); }
+    clips.forEach((v) => { v.classList.remove('dep'); show(v, false); });
+    vL.style.transform = '';
+    moving = null;
+    const q = queued, on = q && ready(k, q); queued = 0;
+    if (k === 6 && !(q && hop(k, q))) fogIn();                    // we are inside the logo: out of the black it comes back with its real words
+    if (on) { setStep(k, true); start(q); return; }
+    if (isSvc(k)) { if (!m.tiIn) tiRest(k); } else tiRest(0);
+    settle(k);
+    if (q) start(q);                                          // its film is still on its way
+  };
+  // the clip that was playing is over: play the next one of the move, or settle on the step
+  const clipDone = () => {
+    const m = moving;
+    if (!m || m.playing !== m.n) return;                      // not started yet, or already dealt with
+    m.playing = null;
+    cancelAnimationFrame(raf); raf = 0;
+    if (m.n === 'T0') logoAt(1); else if (m.n === 'T0r') logoAt(0); else if (m.n === 'FBr' || m.n === 'F6') { callOff(); contactAt(0); }
+    if (m.i < m.seq.length - 1) { m.i++; play(m); } else arrive();
+  };
+  const follow = () => {
+    raf = 0;
+    const m = moving;
+    if (!m || !m.v || m.playing !== m.n) return;
+    const v = m.v, d = v.duration > 0 ? v.duration : 0, t = v.currentTime, now = performance.now();
+    if (d) {                                                    // the logo follows its clip, either way
+      const x = t / d;
+      if (m.n === 'T0') logoAt(x); else if (m.n === 'T0r') logoAt(1 - x);
+    }
+    // the words of the tagline (and the menu with them) come in while the camera is still settling, a second and a half before the
+    // clip ends, instead of waiting for its last picture
+    if (d && !m.txt && !queued && m.to === 1 && m.i === m.seq.length - 1 && (d - t) / (v.playbackRate || 1) <= LEAD1) {
+      m.txt = true; aim(1); showTexts(1);
+      cueEarly = true; clearTimeout(cueTimer);
+      cueTimer = setTimeout(() => { if (moving === m ? !queued : !moving && cur === 1) cue.classList.add('on'); }, CUE1);
+    }
+    // the title of the service we land on sets off as the camera settles, and lands just after it
+    if (d && !m.tiIn && !queued && isSvc(m.to) && m.i === m.seq.length - 1 && (d - t) / (v.playbackRate || 1) <= (m.dir > 0 ? TI_LEAD : 0.7)) {
+      m.tiIn = true;
+      if (m.dir > 0) tiPlay(m.to, 'inFar', TI_FIRST, 0); else tiPlay(m.to, 'inNear', 760, 0);
+    }
+    // the words of the first service come as its title lands, like between two services: before the camera has quite stopped
+    if (d && m.tiIn && !m.txt && !queued && m.dir > 0 && m.to === 2 && m.i === m.seq.length - 1 && (d - t) / (v.playbackRate || 1) <= TI_LEAD - (TI_FIRST - 520) / 1000) {
+      m.txt = true; showTexts(2);
+    }
+    if (m.track) { if (now - m.track > 470) { vL.style.transform = ''; m.track = 0; } else trackAt(m.n, t * 1000); }   // the loop follows the clip while it shows through
+    if (t !== m.lastT) { m.lastT = t; m.lastMove = now; }
+    if (v.ended || (d && t >= d - 0.012) || now - m.lastMove > 3000) { clipDone(); return; }   // done, or stalled: never leave the visitor between two steps
+    raf = requestAnimationFrame(follow);
+  };
+  const play = (m) => {
+    const n = m.n = m.seq[m.i], last = m.i === m.seq.length - 1;
+    if (m.i > 0) aim(m.to);
+    if (!last) arm([m.seq[m.i + 1]]);                         // the next piece gets ready in the other player
+    load(n).then(() => {
+      if (moving !== m || m.n !== n) return;
+      let v = holding(n);
+      if (!v) { v = clips.find((x) => x !== m.v) || clips[0]; put(v, n); }
+      const run = () => {
+        if (moving !== m || m.n !== n || m.playing === n) return;
+        const prev = m.v;
+        m.playing = n; m.v = v; m.lastT = -1; m.lastMove = performance.now();
+        try { v.currentTime = 0; } catch (e) { /* not seekable yet: it starts at 0 anyway */ }
+        v.playbackRate = m.fast ? FAST : m.i > 0 ? 1.2 : 1;
+        // A resting loop is caught at any moment of its cycle, and the clip starts from one given moment of it: the clip melts in over the
+        // loop, which goes on playing underneath, instead of cutting to it (the gas, the clouds and the stars would jump).
+        const dep = m.i === 0 && m.fromLoop;
+        v.classList.toggle('dep', dep);
+        m.track = dep && TRACK[n] ? performance.now() : 0;
+        show(v, true);
+        quiet(v.play());
+        if (prev && prev !== v) setTimeout(() => { if (moving === m && m.v === v) show(prev, false); }, 220);   // same picture on both: no jump
+        raf = requestAnimationFrame(follow);
+        // once the last clip covers the picture, the loop of the step we go to is put underneath; a reversed flight ends on the
+        // moment of that loop it was filmed from
+        const lp = loopOf(m.to);
+        const at = lp && n !== 'T0r' && /r$/.test(n) && v.duration > 0 ? Math.max(0, LEN[lp] - v.duration) + 0.004 : 0;
+        if (last) setTimeout(() => { if (moving === m && m.n === n) { cruiseRate(0); loopFor(m.to, at, true); } }, dep ? 480 : 260);
+      };
+      if (v.readyState >= 3) run(); else { v.addEventListener('canplay', run, { once: true }); setTimeout(run, 2500); }
+    });
+  };
+  // between two services there is no clip: the cruise shot goes on, the clouds speed up or slow down, and the titles change
+  const swapDone = (m) => {
+    if (moving !== m) return;
+    clearTimeout(m.timer); clearTimeout(m.textTimer);
+    moving = null;
+    const k = m.to, q = queued; queued = 0;
+    if (q && ready(k, q)) { setStep(k, true); start(q); return; }
+    settle(k);
+    if (q) start(q);
+  };
+  const swap = (m) => {
+    const from = cur, to = m.to;
+    aim(to);
+    Object.keys(TI).forEach((j) => { if (Number(j) !== from && Number(j) !== to) { tiDrop(j); TI[j].style.opacity = '0'; TI[j].style.transform = 'none'; } });
+    if (m.dir > 0) { tiLeave(from, 'outNear', 560); tiPlay(to, 'inFar', TI_IN, 0); }
+    else { tiLeave(from, 'outFar', 1300); tiPlay(to, 'inNear', 760, 420); }
+    cruiseRate(m.dir);
+    m.t0 = performance.now(); m.ms = m.dir > 0 ? TI_IN : 1300;
+    m.timer = setTimeout(() => swapDone(m), m.ms);
+    m.textTimer = setTimeout(() => { if (moving === m && !queued) showTexts(to); }, m.dir > 0 ? TI_IN - 520 : 880);   // the words come as the title lands
+  };
+  // A step asked for before its film is here. The page stays as it is, all alive, the word "scroll" says "loading" if it lasts, and we leave as soon
+  // as the film comes. To scroll again meanwhile changes nothing; to scroll the other way takes it back.
+  let due = null;
+  const cueWord = cue.firstElementChild, CUE = cueWord.textContent;
+  const ready = (k, dir) => { const h = hop(k, dir); return !!h && (!h.seq.length || films.here(h.seq[0])); };
+  const dueOff = () => { if (!due) return; clearTimeout(due.timer); due = null; setTimeout(() => { if (!due) cueWord.textContent = CUE; }, 720); };   // (once the word has faded)
+  const start = (dir, move) => {
+    const h = move || hop(cur, dir);
+    if (moving || !h) return;
+    clearTimeout(autoTimer);
+    dueOff();
+    films.at(h.to, h.seq[0] || '');
+    if (h.seq.length && !reduce.matches && !films.here(h.seq[0])) {
+      const d = due = { dir: dir, move: move, at: cur, timer: setTimeout(() => { if (due === d) { clearTimeout(cueTimer); cueWord.textContent = 'LOADING'; cue.classList.add('on'); } }, 260) };
+      load(h.seq[0]).then(() => { if (due !== d) return; if (!moving && cur === d.at) start(dir, move); else dueOff(); });
+      return;
+    }
+    if (fogging) fogStop();
+    introLeave();
+    if (!h.seq.length) {
+      if (reduce.matches) { tiRest(h.to); setStep(h.to); return; }
+      const s = moving = { dir, swap: true, seq: [], i: 0, n: '', to: h.to, v: null, playing: null, fast: false };
+      hideTexts();
+      swap(s);
+      return;
+    }
+    if (reduce.matches) { jump(h.to); return; }
+    const m = moving = { dir, seq: h.seq, i: 0, n: h.seq[0], to: h.to, v: null, playing: null, fast: false, tiIn: false, lastT: -1, lastMove: performance.now(), fromLoop: !!loopOf(cur) };
+    hideTexts();
+    cancelAnimationFrame(logoRaf);
+    if (cur === LAST) callTo(0, m.n === 'FBr' ? 420 : 200); // the call goes at once: the dive is seen without the lines of the logo
+    cruiseRate(0);
+    if (isSvc(cur)) tiLeave(cur, dir > 0 ? 'outNear' : 'outFar', dir > 0 ? 560 : 900);   // the title of the shot we leave goes first
+    if (m.n === 'T0') logoAt(0); else aim(m.to);              // the logo-to-hole clip plays without the menu; otherwise the menu follows at once
+    if (m.n === 'F6r') logoTween(0, 0.62, 420, () => logoAt(1));   // coming back out of the logo: it goes out first
+    play(m);
+  };
+  // "Start your project" on the last step: cross the horizon, into the terminal
+  const cross = () => {
+    touched = true;
+    if (moving || cur !== LAST) return false;
+    if (reduce.matches) { jump(7); return true; }
+    start(1, CROSS);
+    return true;
+  };
+  // one step forward (+1) or back (-1); during a move it speeds the move up and books the next one
+  const go = (dir) => {
+    touched = true;
+    const m = moving;
+    if (!m) { if (!due || due.dir !== dir) start(dir); return; }
+    const nx = hop(m.to, dir);
+    if (m.swap) {
+      if (!nx) return;
+      queued = dir;
+      if (!m.fast) {                                          // finish the change of title sooner
+        m.fast = true;
+        tiHurry(2.2);
+        clearTimeout(m.timer);
+        m.timer = setTimeout(() => swapDone(m), Math.max(60, (m.ms - (performance.now() - m.t0)) / 2.2));
+      }
+      return;
+    }
+    m.fast = true;
+    if (m.v) m.v.playbackRate = FAST;
+    if (nx) { queued = dir; cue.classList.remove('on'); if (nx.seq.length) { load(nx.seq[0]); if (m.i === m.seq.length - 1) arm([nx.seq[0]]); } }
+  };
+  // straight to a step that is not next door (menu, dots, reduced motion): a short dip to black instead of the flights
+  const jump = (k) => {
+    clearTimeout(autoTimer);
+    dueOff(); films.at(k);
+    const tok = ++jumpTok;
+    callOff();
+    if (moving || introOn || !isLogo(cur)) { introOff(); glintOff(); paint(0, 0, 1, 0); }
+    if (moving) { const m = moving, v = m.v; cancelAnimationFrame(raf); raf = 0; clearTimeout(m.timer); clearTimeout(m.textTimer); moving = null; if (v) v.pause(); }
+    queued = 0;
+    hideTexts();
+    tiRest(0);
+    cruiseRate(0);
+    show(vL, false); show(still, false); clips.forEach((v) => { v.classList.remove('dep'); show(v, false); });
+    vL.style.transform = '';
+    cancelAnimationFrame(logoRaf);
+    setTimeout(() => {
+      if (tok !== jumpTok || moving) return;
+      logoAt(isLogo(k) ? 0 : 1);
+      cur = k;
+      const lp = loopOf(k), loop = loopFor(k, 0);
+      Promise.race([loop, new Promise((res) => { if (lp && !films.here(lp)) setTimeout(res, 700); })]).then(() => {   // its film is not here yet: its first picture, until it comes
+        if (tok !== jumpTok || moving) return;
+        if (k >= 1 && k <= LAST) land(k);
+        tiRest(isSvc(k) ? k : 0);
+        setStep(k);
+        arm(leaving(k));
+      });
+    }, reduce.matches ? 0 : 220);
+  };
+  // ---------- beyond the horizon: the terminal ----------
+  // Crossing the horizon has reset everything: on black, the big caret blinks alone for a few seconds, then a computer says where
+  // things stand (four messages, each followed by its thinking dots), then opens the
+  // new project with the visitor: user name, e-mail, project name, a description written as bullet points (one per line, until the
+  // visitor writes "continue"), documents to attach or not, and a last question, yes or no, before anything is sent. The talk is kept as a list of lines, T,
+  // which grows as it goes. The line being written never moves; the lines before it are stacked above, the lines after it (when the
+  // visitor has gone back up, with the arrows or the mouse) under it.
+  const FORM_TO = '';                              // address of a form service, when there is one; empty: nothing is sent in the preview, and on the site itself the message is prepared in the visitor's mail app
+  const ADDRESS = '';
+  const TRIAL = !FORM_TO && !ADDRESS;               // nothing can be sent yet: the terminal is a simulation, and says so before the first question and at the end
+  const SAY = ['horizon line crossed', 'retrieving data', 'opening new session', 'project launched; connecting'].concat(TRIAL ? ['simulation mode: nothing you type is sent. we open for real projects soon'] : []);
+  const DESC = 'project description [enter for new bullet point, write {continue} for next step]';
+  const ASK = {                                    // what the visitor fills in: the real (unseen) field, and what stands before the answer
+    name: ['f-name', 'user name > '], mail: ['f-mail', 'email > '], proj: ['f-proj', 'project name > '],
+    item: ['f-item', '> '], att: ['f-att', 'attach documents? [yes/no] > '], ok: ['f-ok', 'send data? [yes/no] > ']
+  };
+  const GO = /^\{?\s*continue\s*\}?$/i;            // "continue", written with or without its braces
+  const MAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const term = $('term'), tl = $('tl'), tp = $('tp'), te = $('te'), tc = $('tc'), tk = $('tk'), tr = $('tr'), tu = $('tu'), td = $('td'), th = $('th');
+  const fields = Object.keys(ASK).map((a) => $(ASK[a][0]));
+  const touchy = window.matchMedia('(pointer: coarse)');
+  // T: the lines so far, each { say: text } (the computer) or { ask: kind, v: answer } (the visitor); pos: the line being written;
+  // on: something can be typed on it; kept: the bullet points, remembered if the visitor leaves the terminal and comes back
+  let T = [], kept = [], files = [], pos = 0, on = false, termTok = 0, sendTok = 0, sending = false, closing = false, termFast = false;
+  // the pointer: its kind (mouse, touch, pen), where the mouse is, where it was at the last key or press, and the line it lights
+  let ptr = 'mouse', saved = null, hov = null, mx = -1, my = -1, stillX = -99, stillY = -99;
+  // a key, a press, or lines that change place: nothing is lit any more, until the mouse really moves again
+  const park = () => { if (hov) hov.classList.remove('hov'); hov = null; term.style.cursor = ''; stillX = mx; stillY = my; };
+  const pause = (ms) => new Promise((res) => setTimeout(res, ms));
+  const nap = (ms) => (termFast || reduce.matches ? Promise.resolve() : pause(ms));
+  const lit = () => { tc.style.animation = tk.style.animation = 'none'; void tc.offsetWidth; tc.style.animation = tk.style.animation = ''; };   // the caret starts a new blink, lit
+  const line = (written, typed, rest) => { tp.textContent = written; te.textContent = typed; tk.textContent = rest.charAt(0); tr.textContent = rest.slice(1); };
+  const fieldOf = (l) => $(ASK[l.ask][0]);
+  const textOf = (l) => (l.ask ? ASK[l.ask][1] + l.v : l.say);
+  const live = (g) => on && !!T[pos] && !!T[pos].ask && fieldOf(T[pos]) === g;       // g is the field of the line being written
+  const items = () => T.filter((l) => l.ask === 'item').map((l) => l.v.trim()).filter((v) => v && !GO.test(v));
+  const nextAsk = (k) => { for (let i = k + 1; i < T.length; i++) if (T[i].ask) return i; return -1; };
+  const prevAsk = (k) => { for (let i = k - 1; i >= 0; i--) if (T[i].ask) return i; return -1; };
+  const termTalking = () => !closing && !T.some((l) => l.ask);                       // the opening: nothing has been asked yet
+  const termAtEnd = () => !on && !!T[pos] && !!T[pos].end;                           // on the last message
+  const termState = () => (on ? 'ask ' + T[pos].ask : tp.textContent) + ' | above ' + tu.childNodes.length + ' | under ' + td.childNodes.length;
+  const keep = () => { if (T.some((l) => l.ask === 'item')) kept = items(); };       // the points written so far are remembered
+  function termStop() { keep(); termTok++; on = false; }
+  const stack = (box, from, to) => {
+    box.textContent = '';
+    for (let k = from; k < to; k++) {
+      const p = box.appendChild(document.createElement('p')), l = T[k];
+      p.textContent = textOf(l);
+      if (l.ask === 'item') p.className = 'b';
+      else if (l.say === DESC && T[pos].ask === 'item') p.className = 'keep';        // the instruction stays lit while the points are being written
+    }
+  };
+  // the lines above and under move by the height that has just gone above the line (or come back down from there)
+  const slide = (dir, d) => {
+    if (reduce.matches || !dir || !d) return;
+    [tu, td].forEach((x) => { x.classList.remove('move'); x.style.setProperty('--sl', (dir > 0 ? d : -d) + 'px'); void x.offsetWidth; x.classList.add('move'); });
+  };
+  // the caret inside the answer: the line shows the text before it, the caret, the text after it
+  const echo = () => {
+    const l = T[pos];
+    if (!on || !l || !l.ask) return;
+    const g = fieldOf(l);
+    l.v = g.value;
+    let c = g.value.length;
+    try { if (g.selectionStart !== null) c = g.selectionStart; } catch (e) { /* at the end */ }
+    line(ASK[l.ask][1], g.value.slice(0, c), g.value.slice(c)); lit();
+  };
+  // line k of the talk becomes the line being written; dir: +1 the lines go up, -1 they come back down, 0 no move
+  const place = (k, dir) => {
+    const h0 = tu.offsetHeight, l = T[k];
+    park();
+    pos = k;
+    stack(tu, 0, k); stack(td, k + 1, T.length);
+    slide(dir, Math.abs(tu.offsetHeight - h0));
+    on = !!l.ask;
+    fields.forEach((g) => { g.hidden = !(on && g === fieldOf(l)); });
+    tl.classList.toggle('q', on); tl.classList.toggle('b', l.ask === 'item');
+    if (!on) return;
+    const g = fieldOf(l);
+    if (l.ask === 'item') g.value = l.v; else l.v = g.value;     // the points share one field; the other answers live in their own
+    th.textContent = g.getAttribute('aria-label');               // for screen readers only
+    try { g.focus({ preventScroll: true }); const n = g.value.length; g.setSelectionRange(n, n); } catch (e) { /* no focus */ }
+    echo();
+  };
+  // The computer thinks: three dots are written at the end of the line, one after the other, then again from the first, for `turns`
+  // rounds. The dots belong to the line being written only: a line that goes up has none.
+  const DOT = 400, REST = 160, CHAR = 16;
+  const dotAt = (text, n) => line(text + '...'.slice(0, n % 3 + 1), '', '');
+  const think = async (alive, text, turns) => { for (let n = 0; n < turns * 3 && alive(); n++) { dotAt(text, n); await nap(DOT); } };
+  // The computer writes: character by character, very fast, and some words in a burst (the whole word almost at once, three
+  // characters at a time a few milliseconds apart); between two words, a small pause of uneven length (mostly short, now and then
+  // a little longer, as if it were busy behind).
+  const BURST = 0.45;                              // share of the words written in a burst
+  const gap = () => 40 + Math.random() * Math.random() * 300;
+  const write = async (alive, text) => {
+    let burst = Math.random() < BURST;
+    for (let n = 1; n <= text.length && alive(); n++) {
+      line(text.slice(0, n), '', '');
+      if (n === text.length) break;
+      if (text.charAt(n) === ' ') { await nap(gap()); burst = Math.random() < BURST; }
+      else if (!burst) await nap(CHAR * (0.6 + 0.8 * Math.random()));
+      else if (n % 3 === 0) await nap(4);
+    }
+    if (alive()) th.textContent = text;
+  };
+  // The very beginning: nothing is written yet. The big caret blinks alone, where the first message will be written, for WAITS
+  // blinks; it is taken away at the end of a lit half (a little before it would go dark), and the first character takes its place at
+  // once. A key pressed meanwhile ends the wait (as it speeds up the messages).
+  const BLINK = 1060, WAITS = 2.5;
+  const await0 = async (alive) => {
+    if (reduce.matches) return;
+    line('', '', ''); tl.classList.add('w');
+    const end = performance.now() + WAITS * BLINK - 60;
+    while (alive() && !termFast) {
+      const left = end - performance.now();
+      if (left <= 0) break;
+      await pause(Math.min(left, 90));
+    }
+    if (alive()) tl.classList.remove('w');
+  };
+  const tell = async (alive, text, turns) => {
+    await write(alive, text);
+    if (alive()) await nap(REST);
+    if (alive()) await think(alive, text, turns);
+  };
+  function termRun() {
+    const tok = ++termTok, alive = () => tok === termTok;
+    if (!reduce.matches) setTimeout(() => { if (cur === 7) flyReady(false); }, 1500);   // for the way back out
+    termFast = false; sending = false; closing = false; T = []; pos = 0; on = false;
+    $('f-ok').value = ''; $('f-att').value = ''; $('f-item').value = ''; $('tx').style.visibility = ''; files = [];
+    tu.textContent = td.textContent = ''; line('', '', ''); th.textContent = '';
+    tl.classList.remove('q', 'b', 'w');
+    fields.forEach((g) => { g.hidden = true; });
+    (async () => {
+      if (!reduce.matches) await pause(500);                      // black for a moment
+      if (alive()) await await0(alive);                                        // the caret blinks alone before anything is said
+      for (let k = 0; k < SAY.length && alive(); k++) {
+        T.push({ say: SAY[k] });
+        place(k, k ? 1 : 0);
+        await tell(alive, SAY[k], k > 3 ? 3 : 2);
+      }
+      if (alive()) { termFast = false; T.push({ ask: 'name', v: '' }); place(T.length - 1, 1); }
+    })();
+  }
+  // an answer that cannot be kept: the line says so for a moment, then the question comes back with what was typed
+  const refuse = async (text) => {
+    const tok = termTok, k = pos, l = T[pos];
+    on = false; tl.classList.remove('q');
+    await write(() => tok === termTok, text);
+    await pause(1400);
+    if (tok !== termTok || pos !== k || T[k] !== l) return;
+    on = true; tl.classList.add('q'); echo();
+  };
+  const valid = (l) => {
+    const v = l.v.trim();
+    if (l.ask === 'name' && !v) { refuse('a user name, please'); return false; }
+    if (l.ask === 'mail' && !MAIL.test(v)) { refuse('that address looks incomplete'); return false; }
+    if (l.ask === 'proj' && !v) { refuse('a project name, please'); return false; }
+    if ((l.ask === 'ok' || l.ask === 'att') && !/^(y|yes|n|no)$/i.test(v)) { refuse('yes or no, please'); return false; }
+    return true;
+  };
+  // The last question is answered: the lines go up. With "yes" the data leaves: the line says "sending data" and the computer
+  // thinks at its end, two rounds, or until the answer is back when the data has to travel (FORM_TO; half a minute at most). Then the
+  // same line says how it ended, and how to close the terminal: Enter, or a tap where there is no keyboard.
+  const CLOSE = touchy.matches ? ' [tap to close terminal]' : ' [press enter to close terminal]';
+  const termDone = () => termAtEnd() && !!T[pos].done;                               // the last message is fully written
+  const termSend = async (yes) => {
+    const tok = termTok, mine = ++sendTok, alive = () => tok === termTok && mine === sendTok;
+    if (!T[T.length - 1].end) T.push({ say: '', end: true });
+    const fin = T[T.length - 1];
+    fin.say = ''; fin.done = false; termFast = false;
+    place(T.length - 1, 1); line('', '', '');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    let text = 'nothing sent';
+    if (yes) {
+      const name = $('f-name').value.trim(), mail = $('f-mail').value.trim(), proj = $('f-proj').value.trim(), list = items();
+      let ok = true, back = true, mailed = false;
+      if (FORM_TO) {
+        ok = false; back = false;
+        const data = new FormData();                               // the files travel with the answers
+        data.append('fi-sender-fullName', name); data.append('fi-sender-email', mail); data.append('fi-text-project', proj); data.append('fi-text-description', list.map((v) => '- ' + v).join('\n'));
+        files.forEach((f, i) => data.append('fi-file-document' + (i + 1), f, f.name));
+        fetch(FORM_TO, { method: 'POST', headers: { Accept: 'application/json' }, body: data })
+          .then((r) => { ok = r.ok; }, () => { ok = false; }).then(() => { back = true; });
+      } else if (ADDRESS && /(^|\.)horizonlinesolutions\.ch$/.test(window.location.hostname)) {
+        // on the site itself, as long as no form service has been chosen: an e-mail, ready to be sent (in the preview nothing is sent and nothing opens).
+        // a prepared e-mail cannot carry files: it can only name them, for the visitor to attach by hand
+        const body = [proj, list.map((v) => '- ' + v).join('\n'), files.length ? 'files to attach: ' + files.map((f) => f.name).join('; ') : '', name + '\n' + mail].filter(Boolean).join('\n\n');
+        mailed = true;
+        openHref('mailto:' + ADDRESS + '?subject=' + encodeURIComponent('New project: ' + proj) + '&body=' + encodeURIComponent(body));
+      }
+      sending = true;                                             // no way back up while the data is on its way
+      const BUSY = TRIAL ? 'simulating transfer' : mailed ? 'preparing e-mail' : 'sending data';
+      await write(alive, BUSY);
+      for (let n = 0; alive() && (n < 6 || (!back && n < 75)); n++) { dotAt(BUSY, n); await (back ? nap(DOT) : pause(DOT)); }
+      if (mine === sendTok) sending = false;
+      if (!alive()) return;
+      text = !ok ? 'not sent. please ' + (ADDRESS ? 'write to ' + ADDRESS : 'try again later') : TRIAL ? 'simulation complete: nothing was sent' : mailed ? 'e-mail ready: press send in your mail app' : 'data sent';
+    }
+    fin.say = text + CLOSE;
+    await write(alive, fin.say);
+    await pause(350);                                             // a key or a tap that was already on its way does not close the terminal
+    if (alive()) fin.done = true;
+  };
+  // Documents. The file explorer of the visitor's machine is opened by the unseen file field. It answers with the files chosen, or
+  // with nothing: the visitor closed it (the browser says so, or the window is simply back with nothing chosen), or it never opened
+  // (then a key or a tap, which could not reach the page with the explorer open, moves on).
+  const pick = () => new Promise((res) => {
+    const g = $('f-files'), t0 = performance.now();
+    let done = false;
+    const got = () => Array.prototype.slice.call(g.files || []);
+    const end = (list) => {
+      if (done) return;
+      done = true;
+      g.removeEventListener('change', onChange); g.removeEventListener('cancel', onCancel);
+      window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onKey, true);
+      res(list && list.length ? list : null);
+    };
+    const onChange = () => end(got());
+    const onCancel = () => end(null);
+    const onFocus = () => setTimeout(() => end(got()), 600);
+    const onKey = (e) => { if (!e.repeat && performance.now() - t0 > 700) end(null); };
+    g.addEventListener('change', onChange); g.addEventListener('cancel', onCancel);
+    window.addEventListener('focus', onFocus); window.addEventListener('keydown', onKey, true); window.addEventListener('pointerdown', onKey, true);
+    try { g.value = ''; g.click(); } catch (e) { end(null); }
+  });
+  const filesLine = () => (files.length ? (files.length > 1 ? 'files' : 'file') + ' attached {' + files.map((f) => f.name).join(';') + '}' : 'no file attached');
+  // The question about documents is answered. With "yes" the explorer opens at once (while the key press still counts as the
+  // visitor's own), a line says so and the computer thinks at its end for as long as the explorer is open; then a line says which
+  // files are attached. With "no" there are none. Then the last question.
+  const termAttach = async (yes) => {
+    const tok = termTok, alive = () => tok === termTok, a = pos, OPEN = 'opening file explorer';
+    while (T[a + 1] && T[a + 1].att) T.splice(a + 1, 1);          // what an earlier answer had written there goes away
+    if (!yes) files = [];
+    else {
+      let back = false, list = null;
+      pick().then((x) => { list = x; back = true; });
+      T.splice(a + 1, 0, { say: OPEN, att: true });
+      place(a + 1, 1); line('', '', '');
+      await write(alive, OPEN);
+      for (let n = 0; alive() && (n < 3 || !back); n++) { dotAt(OPEN, n); await pause(DOT); }
+      if (!alive()) return;
+      const heavy = list && (list.length > 20 || list.reduce((x, f) => x + f.size, 0) > 24.5e6);   // more than can be sent
+      if (list && !heavy) files = list;                           // the explorer closed with nothing chosen: what was attached before stays
+      T.splice(a + 2, 0, { say: (heavy ? 'too much: 20 files and 25 MB at most. ' : '') + filesLine(), att: true });
+      place(a + 2, 1); line('', '', '');
+      await write(alive, T[a + 2].say);
+      if (alive()) await nap(450);
+      if (!alive()) return;
+    }
+    let o = T.findIndex((x) => x.ask === 'ok');
+    if (o < 0) o = T.push({ ask: 'ok', v: '' }) - 1;
+    place(o, 1);
+  };
+  // Enter: the answer is kept and the talk goes straight on (no dots after what the visitor has typed), with new lines when it has
+  // not been there yet
+  const termNext = () => {
+    const l = T[pos];
+    if (!on || !l || !l.ask || !valid(l)) return;
+    const v = l.v.trim();
+    let n = nextAsk(pos);
+    if (l.ask === 'ok') { termSend(/^y/i.test(v)); return; }
+    if (l.ask === 'att') { termAttach(/^y/i.test(v)); return; }
+    if (l.ask === 'item') {
+      if (GO.test(v)) {                                           // "continue": on to the documents
+        keep();
+        let o = T.findIndex((x) => x.ask === 'att');
+        if (o < 0) o = T.push({ ask: 'att', v: '' }) - 1;
+        place(o, 1);
+        return;
+      }
+      if (!v) {                                                   // nothing written: a point that was emptied goes away, the last line waits
+        if (n >= 0 && T[n].ask === 'item') { T.splice(pos, 1); keep(); place(pos, 0); }
+        return;
+      }
+      if (n < 0 || T[n].ask !== 'item') { T.splice(pos + 1, 0, { ask: 'item', v: '' }); n = pos + 1; }   // a new point after this one
+      keep();
+      place(n, 1);
+      return;
+    }
+    if (n < 0) {                                                  // user name, e-mail, project name: the next line is new
+      if (l.ask === 'name') T.push({ ask: 'mail', v: '' });
+      else if (l.ask === 'mail') T.push({ ask: 'proj', v: '' });
+      else { T.push({ say: DESC }); kept.forEach((k) => T.push({ ask: 'item', v: k })); T.push({ ask: 'item', v: '' }); }
+      n = T.length - 1;
+    }
+    place(n, 1);
+  };
+  // the arrows: back up to the answer before, to change it, and down again through the lines that are already there. With the
+  // arrows nothing glides: every line is at its new place at once.
+  const termBack = () => {
+    const p = prevAsk(pos);
+    if (sending || p < 0) return;
+    sendTok++; termFast = false;
+    place(p, 0);
+  };
+  const termDown = () => {
+    const l = T[pos], n = nextAsk(pos);
+    if (!on || !l) return;
+    if (n < 0) {                                                  // after the last question there is only the last message, once it has been written
+      const fin = T[T.length - 1];
+      if (fin.end && fin.say) {
+        place(T.length - 1, 0); line(fin.say, '', '');
+        // it is there in full, even if the visitor had gone back up before it was all written: Enter closes again (not the key
+        // or the tap that has just brought us here)
+        fin.done = false;
+        setTimeout(() => { if (T[pos] === fin && !on && !closing) fin.done = true; }, 350);
+      }
+      return;
+    }
+    if (!valid(l)) return;
+    if (l.ask === 'att' && /^n/i.test(l.v.trim()) && files.length) { termAttach(false); return; }   // the answer was changed to no: the files go
+    if (l.ask === 'item' && !l.v.trim()) { T.splice(pos, 1); keep(); place(pos, 0); return; }   // a point that was emptied goes away
+    place(n, 0);
+  };
+  // The mouse, and the finger. A press on an answer that is already there makes it the line being written, to change it, with the
+  // caret on the character that was pressed; a press on the line being written moves the caret there. The rules are those of the
+  // arrows: nothing glides; no way back while the data is leaving; going down, each answer on the way has to hold (the first that
+  // does not is where it stops, and says why). The unseen field lies over the nearest lines, so the line is found from where the
+  // pointer is, not from what it hit.
+  const rowAt = (x, y) => {
+    if (x < tl.getBoundingClientRect().left - 24) return null;
+    const all = [];
+    for (let i = 0; i < tu.children.length; i++) all.push([tu.children[i], i]);
+    all.push([tl, pos]);
+    for (let j = 0; j < td.children.length; j++) all.push([td.children[j], pos + 1 + j]);
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i][0].getBoundingClientRect();
+      if (y >= r.top && y < r.bottom) return { el: all[i][0], k: all[i][1] };
+    }
+    return null;
+  };
+  // line k can be reached now: an answer above; under, an answer or the last message once it is written; or the line being written
+  const canGo = (k) => {
+    const to = T[k];
+    if (closing || sending || !to || !(on || termAtEnd())) return false;
+    if (k === pos) return on;
+    if (k < pos) return !!to.ask;
+    return on && (!!to.ask || (!!to.end && !!to.say));
+  };
+  // where in a line's text the pointer is: the row nearest to it (a line can wrap), then the character
+  const spot = (el, x, y) => {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), rg = document.createRange(), cells = [];
+    let base = 0, n = w.nextNode();
+    while (n) {
+      for (let i = 0; i < n.length; i++) {
+        rg.setStart(n, i); rg.setEnd(n, i + 1);
+        const r = rg.getClientRects()[0];
+        if (r && r.width > 0) cells.push({ at: base + i, mid: (r.left + r.right) / 2, row: (r.top + r.bottom) / 2 });
+      }
+      base += n.length;
+      n = w.nextNode();
+    }
+    if (!cells.length) return base;
+    let row = cells[0].row, last = cells[0].at - 1;
+    cells.forEach((c) => { if (Math.abs(c.row - y) < Math.abs(row - y)) row = c.row; });
+    for (let i = 0; i < cells.length; i++) {
+      if (Math.abs(cells[i].row - row) > 1) continue;
+      if (x < cells[i].mid) return cells[i].at;
+      last = cells[i].at;
+    }
+    return last + 1;
+  };
+  const caretTo = (c) => {
+    const l = T[pos];
+    if (!on || !l || !l.ask || c === null || c === undefined) return;
+    const g = fieldOf(l), n = Math.max(0, Math.min(c, g.value.length));
+    try { g.focus({ preventScroll: true }); g.setSelectionRange(n, n); } catch (e) { /* at the end */ }
+    echo();
+  };
+  const termGo = (k, c) => {
+    const to = T[k];
+    if (!canGo(k)) return false;
+    if (k < pos) { sendTok++; termFast = false; place(k, 0); }
+    else for (let n = T.length + 2; n > 0 && on && T[pos] !== to; n--) termDown();   // down through the lines on the way, as the arrow does
+    if (T[pos] === to) caretTo(c);
+    return true;
+  };
+  const press = (x, y) => {
+    const hit = rowAt(x, y);
+    if (!hit || !canGo(hit.k)) return false;
+    const l = T[hit.k];
+    return termGo(hit.k, l.ask ? spot(hit.el, x, y) - ASK[l.ask][1].length : null);
+  };
+  fields.forEach((g) => {
+    ['input', 'keyup', 'click', 'select', 'focus'].forEach((ev) => g.addEventListener(ev, () => { if (live(g)) echo(); }));
+    g.addEventListener('keydown', (e) => {
+      park();
+      if (e.isComposing || !live(g)) return;
+      // these keys stop here: the Enter that answers the last question must not also be read, higher up, as the Enter that closes
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); termNext(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); termBack(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); termDown(); }
+      else if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) setTimeout(() => { if (live(g)) echo(); }, 0);   // the caret moves inside the answer
+    });
+  });
+  $('tf').addEventListener('submit', (e) => { e.preventDefault(); termNext(); });
+  const onButton = (e) => !!(e.target && e.target.closest && e.target.closest('button'));
+  term.addEventListener('pointerdown', (e) => {
+    ptr = e.pointerType || 'mouse';
+    if (termTalking()) termFast = true;
+    saved = null;                                                 // a finger: where the caret is before the browser moves it in the unseen field
+    if (ptr !== 'mouse' && on && T[pos] && T[pos].ask) { try { saved = fieldOf(T[pos]).selectionStart; } catch (err) { /* unknown */ } }
+  });
+  // the mouse acts when the button goes down; the browser then sets no caret of its own in the unseen field and drags no selection there
+  term.addEventListener('mousedown', (e) => {
+    if (ptr !== 'mouse' || e.button !== 0 || onButton(e)) return;
+    e.preventDefault();
+    mx = e.clientX; my = e.clientY;
+    press(mx, my);
+    park();
+  });
+  // with the mouse (a finger has nothing to point with), an answer that can be taken back up is lit while the pointer is on its line
+  term.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    mx = e.clientX; my = e.clientY;
+    if (Math.abs(mx - stillX) < 3 && Math.abs(my - stillY) < 3) return;   // it has not really moved since the last key or press
+    stillX = stillY = -99;
+    const hit = onButton(e) ? null : rowAt(mx, my), ok = !!hit && canGo(hit.k), el = ok && hit.k !== pos ? hit.el : null;
+    if (el !== hov) { if (hov) hov.classList.remove('hov'); hov = el; if (el) el.classList.add('hov'); }
+    term.style.cursor = ok ? 'text' : '';
+  });
+  term.addEventListener('pointerleave', () => { mx = my = -1; park(); });
+  term.addEventListener('click', (e) => {
+    if (onButton(e)) return;
+    if (ptr !== 'mouse') {                                        // a finger: the browser has done its part (focus, keyboard); now the line that was tapped
+      if (press(e.clientX, e.clientY)) return;
+      if (on && saved !== null) caretTo(saved);                   // a tap elsewhere leaves the caret where it was
+    }
+    if (on) { try { fieldOf(T[pos]).focus({ preventScroll: true }); } catch (err) { /* no focus */ } }   // a tap anywhere brings the keyboard
+    else if (touchy.matches && termDone()) termClose();                              // at the end, where there is no keyboard, a tap closes the terminal
+  });
+  // the way out of the terminal: back to the logo (from there a scroll plays the film again)
+  const termLeave = () => {
+    if (cur !== 7 || moving) return;
+    termStop();
+    hideTexts();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    setTimeout(() => { if (cur !== 7 || moving) return; setStep(6); logoTween(0.62, 0, 1200); }, reduce.matches ? 0 : 220);
+  };
+  // ---------- the way back through the horizon ----------
+  // After the last message we leave backwards. The text goes at full speed from the very first picture, straight into the depth, as a thing
+  // that we leave behind us. Then it is black, for a moment: we go on backing out of the hole. Then the logo comes from behind us, larger
+  // than the screen, we pass back through it, and it settles in its place: we are on the first screen again. Drawn by the graphics card, as
+  // it happens (no film); without one, the page moves its own lines and its own logo in the same way.
+  const BYE = 'Session terminated', UNDO = 'reversing horizon crossing';
+  const warp = $('warp'), tw = term.querySelector('.tw');
+  const OUT = {
+    speed: 28,                                     // the text goes at full speed from the very first picture, and always the same speed: every 28 ms it is once more as far as it was at the start
+    gone: 620,                                     // ms: nothing is left of it; we go on backing out, in the black
+    pass: 472, still: 7152, end: 7402,             // the logo comes from behind us; it has its place; its own pictures have taken over
+    // how far the logo is (1: at its place on the first page), so many ms after `pass`, and how fast that goes
+    way: [[760, 0.1138, 0.000125], [2280, 0.3897, 0.00022], [4040, 0.7448, 0.00015], [6680, 1, 0]],
+    near: 0.64,                                    // the words of the logo stand a little nearer to where we stop than its ring (1: at the same depth): we pass back through the ring first, then through them, and they meet at the end
+    shut: 36,                                      // ms: how long the shutter stays open on them (the softness of what goes by)
+    hurry: 4                                       // so many times faster once the visitor scrolls, taps or presses a key, as on the flights of the page
+  };
+  const sizeText = (t) => 1 / (1 + Math.max(0, t) / OUT.speed);
+  const lightText = (s) => smooth(s, 0.045, 0.140);                               // it is lost in the distance
+  // how large the logo is, t ms after the start: enormous when we are just coming back through it
+  const sizeLogo = (t) => {
+    const K = OUT.way, m = t - OUT.pass; if (m <= K[0][0]) return 1 / Math.max(0.004, K[0][1] - (K[0][0] - m) * K[0][2]); if (m >= K[3][0]) return 1;
+    let i = 0; while (m > K[i + 1][0]) i++;
+    const a = K[i], b = K[i + 1], h = b[0] - a[0], x = (m - a[0]) / h, u = 1 - x;
+    return 1 / (a[1] * (1 + 2 * x) * u * u + a[2] * h * x * u * u + b[1] * x * x * (3 - 2 * x) - b[2] * h * x * x * u);
+  };
+  // its words, at the same moment: the same way out, but they are a little nearer to its end
+  const sizeWords = (t) => 1 / Math.max(0.004, 1 - (1 - 1 / sizeLogo(t)) / OUT.near);
+  const lightLogo = (S) => 1 - smooth(Math.log(S), Math.log(5), Math.log(15));     // each of the two comes out of the black as it passes us
+  // the last lines of the terminal on one picture, where they stand
+  const textPic = (dpr) => {
+    const cs = getComputedStyle(tl), rg = document.createRange(), glyphs = [];
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    Array.prototype.slice.call(tu.children).concat([tl]).forEach((el) => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const look = getComputedStyle(n.parentNode);
+        for (let i = 0; i < n.length; i++) {
+          if (n.data.charAt(i) === ' ') continue;
+          rg.setStart(n, i); rg.setEnd(n, i + 1);
+          const r = rg.getClientRects()[0];
+          if (!r || !r.width) continue;
+          glyphs.push([n.data.charAt(i), r.left, r.top, look.color]);
+          x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top); x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom);
+        }
+      }
+    });
+    if (!glyphs.length) return null;
+    const c = document.createElement('canvas'), pad = 10, x = c.getContext('2d');
+    c.width = Math.ceil((x1 - x0 + 2 * pad) * dpr); c.height = Math.ceil((y1 - y0 + 2 * pad) * dpr);
+    x.scale(dpr, dpr); x.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily; x.textBaseline = 'alphabetic';
+    const m = x.measureText('Mg'), up = m.fontBoundingBoxAscent || parseFloat(cs.fontSize) * 1.02;
+    glyphs.forEach((g) => { x.fillStyle = g[3]; x.fillText(g[0], g[1] - x0 + pad, g[2] - y0 + pad + up); });
+    return { pic: c, at: [x0 - pad, y0 - pad, c.width / dpr, c.height / dpr] };
+  };
+  // some of the shapes of the logo on one picture, w px wide
+  const logoPic = (w, names) => {
+    const c = document.createElement('canvas'), k = w / 2840, g = (c.width = w, c.height = Math.ceil(1010 * k), c.getContext('2d'));
+    g.setTransform(k, 0, 0, k, 0, 0); g.fillStyle = '#fff';
+    names.forEach((n) => g.fill(new Path2D(RISE.shapes[n]), 'evenodd'));
+    return c;
+  };
+  // What the graphics card draws: a flat picture that comes or goes straight along our way, seen while it moves. The light of each point
+  // of the screen is gathered over the time the shutter is open, that is over several sizes of the picture around the centre of the ring.
+  const outMake = (cv) => {
+    const gl = cv.getContext('webgl2', { alpha: true, antialias: false, premultipliedAlpha: true, powerPreference: 'high-performance' });
+    if (!gl) return null;
+    const make = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s); return s; };
+    const p = gl.createProgram(), sh = [make(gl.VERTEX_SHADER, 'in vec2 aQ; void main() { gl_Position = vec4(aQ, 0., 1.); }'), make(gl.FRAGMENT_SHADER, `
+      uniform sampler2D uT; uniform vec4 uV; uniform vec4 uB; uniform vec4 uS; uniform float uN; out vec4 o;
+      // uV: the centre of the ring (px), px of the screen for one unit of the picture, light; uB: the box of the picture around that centre (units);
+      // uS: its size at the beginning and at the end; px of the picture for one unit; 1: all white, only its first channel is used
+      void main() {
+        vec2 d = vec2(gl_FragCoord.x - uV.x, uV.y - gl_FragCoord.y); float w = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); vec4 a = vec4(0.);
+        for (float i = 0.; i < uN; i++) {
+          float k = uV.z * mix(uS.x, uS.y, (i + w) / uN); vec2 q = (d / k - uB.xy) / uB.zw;
+          if (q.x > 0. && q.x < 1. && q.y > 0. && q.y < 1.) a += textureLod(uT, q, max(0., log2(uS.z / k) - (uS.w > .5 ? 0. : .4)));
+        }
+        if (uS.w > .5) a = a.rrrr;
+        o = a / uN * uV.w;
+      }`)];
+    sh.forEach((s) => gl.attachShader(p, s)); gl.bindAttribLocation(p, 0, 'aQ'); gl.linkProgram(p);
+    const u = {}; let text = null, ring = null, words = null, logoW = 0, all = null;
+    const prepare = () => {
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(sh.map((s) => gl.getShaderInfoLog(s) || '').join(' ') + gl.getProgramInfoLog(p));
+      ['uT', 'uV', 'uB', 'uS', 'uN'].forEach((n) => { u[n] = gl.getUniformLocation(p, n); });
+      all = gl.createVertexArray(); gl.bindVertexArray(all); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      text = gl.createTexture(); ring = gl.createTexture(); words = gl.createTexture();
+    };
+    const picture = (tex, pic, white) => {
+      gl.bindTexture(gl.TEXTURE_2D, tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      if (white) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, pic); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.generateMipmap(gl.TEXTURE_2D);
+      [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach((a) => gl.texParameteri(gl.TEXTURE_2D, a[0], a[1]));
+    };
+    return {
+      ready: () => { if (gl.isContextLost()) return false; if (!all) prepare(); return true; },
+      rest: () => { cv.width = cv.height = 1; },
+      size: (w, h) => { if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } },
+      text: (pic) => picture(text, pic, false),
+      logo: (w) => { const most = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE)), f = w * 4 <= most ? 4 : w * 2 <= most ? 2 : 1, n = Math.min(most, Math.round(w * f)); if (n !== logoW) { picture(ring, logoPic(n, ['ring']), true); picture(words, logoPic(n, ['name', 'line']), true); logoW = n; } },
+      // q: the window (W, H), the centre of the ring in it (at), px per unit of the logo at rest (k), the lines (box: left, top, width, height in px around that centre; fine: px of their picture for one px)
+      draw: (q, t) => {
+        const d = cv.width / q.W, X = q.at[0] * d, Y = cv.height - q.at[1] * d;
+        gl.viewport(0, 0, cv.width, cv.height); gl.disable(gl.SCISSOR_TEST); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(p); gl.bindVertexArray(all); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(u.uT, 0);
+        if (q.box && t < OUT.gone) {
+          const s0 = sizeText(t - 6), s1 = sizeText(t), b = q.box, l = Math.min(b[0], 0) * d, r = Math.max(b[0] + b[2], 0) * d, n = Math.min(b[1], 0) * d, m = Math.max(b[1] + b[3], 0) * d;
+          gl.enable(gl.SCISSOR_TEST); gl.scissor(Math.floor(X + l * s0) - 2, Math.floor(Y - m * s0) - 2, Math.ceil((r - l) * s0) + 4, Math.ceil((m - n) * s0) + 4);
+          gl.bindTexture(gl.TEXTURE_2D, text); gl.uniform4f(u.uV, X, Y, d, lightText(s1)); gl.uniform4f(u.uB, b[0], b[1], b[2], b[3]); gl.uniform4f(u.uS, s0, s1, q.fine, 0); gl.uniform1f(u.uN, s0 - s1 < 1e-4 ? 1 : 28); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
+        }
+        if (t > OUT.pass) [[ring, sizeLogo], [words, sizeWords]].forEach((a) => {
+          const S = a[1](t), l = lightLogo(S);
+          if (l < 0.002) return;
+// only where the picture is, and with no more moments than its movement needs: this part lasts
+          const B = a[1](t - OUT.shut), z = q.k * d * Math.max(S, B), n = clamp(Math.ceil(Math.min(1416 * z, Math.hypot(cv.width, cv.height) / 2) * Math.abs(B / S - 1) / 1.5), 2, 12);
+          gl.enable(gl.SCISSOR_TEST); gl.scissor(Math.floor(X - 1420 * z) - 2, Math.floor(Y - 510 * z) - 2, Math.ceil(2850 * z) + 4, Math.ceil(1020 * z) + 4);
+          gl.bindTexture(gl.TEXTURE_2D, a[0]); gl.uniform4f(u.uV, X, Y, q.k * d, l); gl.uniform4f(u.uB, -1416, -504, 2840, 1010); gl.uniform4f(u.uS, B, S, logoW / 2840, 1); gl.uniform1f(u.uN, n); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
+        });
+        gl.disable(gl.BLEND); gl.bindVertexArray(null);
+      }
+    };
+  };
+  // the graphics card's part (null: not asked for yet; undefined: there is none). It is asked for while the terminal is in use, long before it serves
+  let flight = null;
+  const flyReady = (now) => {
+    try {
+      if (flight === null) flight = outMake(warp) || undefined;
+      if (flight && now && !flight.ready()) flight = undefined;
+      if (flight && now) flight.logo(logo.getBoundingClientRect().width * Math.min(window.devicePixelRatio || 1, 2));
+    } catch (e) { console.warn('the way out: ' + e.message); flight = undefined; }
+    return !!flight;
+  };
+  // the pictures of the logo itself: its ring S times its size, its words W times theirs
+  const logoBack = (S, o, W, p) => {
+    const tf = (x) => (Math.abs(x - 1) < 0.0005 ? '' : 'scale(' + x.toFixed(4) + ')');
+    mark.style.transform = tf(S) || 'none'; word.style.transform = sol.style.transform = tf(W);
+    mark.style.opacity = o.toFixed(3); word.style.opacity = sol.style.opacity = p.toFixed(3);
+    logo.style.visibility = o < 0.002 && p < 0.002 ? 'hidden' : 'visible';
+  };
+  let wz = null;                                   // the flight being played
+  const warpOpen = () => {
+    const r = logo.getBoundingClientRect(), at = [r.left + r.width * 1416 / 2840, r.top + r.height * 504 / 1010], dpr = window.devicePixelRatio || 1;
+    wz = { W: window.innerWidth, H: window.innerHeight, at: at, k: r.width / 2840, dpr: dpr, few: Math.min(dpr, 2), box: null, fine: 1, gl: false, late: 0 };
+    if (flyReady(true)) {
+      try {                                                       // without the graphics card the page still does its part
+        const f = clamp(dpr * 2, 2, 6), p = textPic(f);
+        if (p) { flight.text(p.pic); wz.box = [p.at[0] - at[0], p.at[1] - at[1], p.at[2], p.at[3]]; wz.fine = f; }
+        warp.style.opacity = '1'; warp.style.display = 'block'; wz.gl = true;
+      } catch (e) { console.warn('the way out: ' + e.message); flight = undefined; }
+    }
+    if (wz.gl) tw.style.opacity = '0'; else { const b = tw.getBoundingClientRect(); tw.style.transformOrigin = (at[0] - b.left) + 'px ' + (at[1] - b.top) + 'px'; }
+    glintOff();
+  };
+  // pictures that come late: as many pixels as this computer can draw in time
+  const warpPace = (dt) => {
+    const z = wz;
+    if (!z || !z.gl) return;
+    z.late = dt > 34 ? z.late + (dt > 70 ? 2 : 1) : Math.max(0, z.late - 0.5);
+    if (z.late > 1 && z.few > 0.5) { z.few = Math.max(0.5, z.few * clamp(Math.sqrt(20 / dt), 0.5, 0.85)); z.late = 0; }
+  };
+  const warpDraw = (t) => {
+    const z = wz;
+    if (!z.gl) {                                                  // no graphics card: the same way out, with the page itself
+      const s = sizeText(t);
+      tw.style.transform = 'scale(' + s.toFixed(4) + ')'; tw.style.opacity = lightText(s).toFixed(3); { const S = sizeLogo(t), W = sizeWords(t), on = t >= OUT.pass; logoBack(S, on ? lightLogo(S) : 0, W, on ? lightLogo(W) : 0); }
+      return;
+    }
+    const d = t < OUT.gone ? Math.min(z.dpr, 3) : z.few;          // the letters: with all the pixels of the screen
+    try { flight.size(Math.round(z.W * d), Math.round(z.H * d)); flight.draw(z, t); } catch (e) { console.warn('the way out: ' + e.message); flight = undefined; z.gl = false; warp.style.display = 'none'; return; }
+    { const on = t < OUT.still ? 0 : 1; logoBack(1, on, 1, on); }                            // under the canvas, which then goes
+    warp.style.opacity = (1 - smooth(t, OUT.still, OUT.end)).toFixed(3);
+  };
+  const warpShut = (home) => {
+    warp.style.display = 'none';
+    if (flight) flight.rest();
+    tw.style.transform = tw.style.transformOrigin = '';
+    tw.style.opacity = '';
+    word.style.transform = sol.style.transform = '';
+    if (home) logoAt(0); else paint(0, 0, 1, 0);
+    wz = null;
+  };
+  const termWarp = (alive) => new Promise((res) => {
+    warpOpen();
+    // t: the time of the flight, in ms. A visitor who scrolls, taps or presses a key while we come back out makes it go faster.
+    let gone = false, last = 0, t = 0, pace = 1;
+    const push = (e) => { if (t > OUT.gone && !/^(Escape|Shift|Control|Alt|Meta|CapsLock)$/.test(e.key || '')) pace = OUT.hurry || 1; }, hear = ['wheel', 'pointerdown', 'keydown'];
+    const over = (home) => { hear.forEach((n) => window.removeEventListener(n, push)); warpShut(home); res(home); };
+    hear.forEach((n) => window.addEventListener(n, push, { passive: true }));
+    const tick = (now) => {
+      if (!alive()) { over(false); return; }                      // Escape: out at once, the usual way
+      if (last) { t += (now - last) * pace; warpPace(now - last); }
+      last = now;
+      warpDraw(t);
+      if (!gone && t > OUT.gone) { gone = true; hideTexts(); }
+      if (t < OUT.end) requestAnimationFrame(tick); else over(true);
+    };
+    requestAnimationFrame(tick);
+  });
+  // The last Enter (a tap where there is no keyboard): every line is wiped, one line says the session is over, a second one that
+  // the crossing is being undone (the computer thinks at its end), then we fly back out through the logo, to the first screen.
+  // Escape and the button at the bottom still leave at once.
+  const termClose = async () => {
+    if (closing || cur !== 7 || moving) return;
+    keep();
+    const tok = ++termTok, alive = () => tok === termTok;        // whatever was being written stops
+    closing = true; on = false; sending = false; termFast = false;
+    if (!reduce.matches) flyReady(true);                          // everything is ready while the last lines are written
+    T = [{ say: BYE, end: true }]; pos = 0;
+    tu.textContent = td.textContent = ''; tl.classList.remove('q', 'b', 'w'); line('', '', '');
+    fields.forEach((g) => { g.hidden = true; });
+    $('tx').style.visibility = 'hidden';                          // nothing else on the screen (Escape still leaves at once)
+    await write(alive, BYE);
+    await pause(700);
+    if (alive()) {
+      T.push({ say: UNDO, end: true });
+      place(1, 1); line('', '', '');
+      if (tu.lastChild) tu.lastChild.className = 'keep';          // the first line stays lit above the second
+      await write(alive, UNDO);
+      if (reduce.matches) { line(UNDO + '...', '', ''); await pause(2400); }
+      else { await pause(REST); for (let n = 0; n < 6 && alive(); n++) { dotAt(UNDO, n); await pause(DOT); } }
+    }
+    if (alive() && !reduce.matches) {
+      if (!(await termWarp(alive))) { closing = false; return; }
+    }
+    closing = false;
+    if (!alive()) return;
+    if (reduce.matches) { hideTexts(); logoAt(0); }               // no flight: the first screen, at once
+    settle(0);
+  };
+  $('t-exit').addEventListener('click', termLeave);
+  if (touchy.matches) $('t-exit').textContent = 'back';        // no Escape key on a phone
+  clips.forEach((v) => {
+    v.addEventListener('ended', () => { if (moving && moving.v === v) clipDone(); });
+    v.addEventListener('error', () => { if (moving && moving.v === v) clipDone(); });
+  });
+  // a film that this browser cannot play in the large size: the small one, and only small ones from there on
+  [vL, spare].concat(clips).forEach((v) => v.addEventListener('error', () => {
+    const n = v.getAttribute('data-n');
+    if (!n || v.getAttribute('data-b') !== '1') return;
+    films.large(false);
+    if (v !== spare) films.small(n).then(() => { if (v.getAttribute('data-n') === n && better(v)) { hold(v, n); if (v === vL && resting()) playLoop(); } });
+  }));
+
+  // ---------- inputs: one gesture = one step ----------
+  // A wheel or trackpad gesture takes one step, however long it lasts. A trackpad keeps sending events for a second after
+  // the fingers leave (inertia): that fading tail is ignored. A new gesture is a pause, a change of direction, or a fresh
+  // push that rises clearly out of a fading tail.
+  let lastT = 0, acc = 0, fired = false, dirF = 0, peak = 0, trough = Infinity, recent = [];
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    const now = performance.now();
+    const dy = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? window.innerHeight : 1);
+    if (!dy) return;
+    if (now - lastT > 220) { acc = 0; fired = false; recent = []; }           // a pause: a new gesture
+    lastT = now;
+    recent.push(Math.abs(dy)); if (recent.length > 3) recent.shift();
+    let sm = 0; for (let i = 0; i < recent.length; i++) sm += recent[i]; sm /= recent.length;   // strength of the last few events
+    if (fired) {
+      if (dy * dirF < 0 && Math.abs(dy) >= 4) { fired = false; acc = 0; }     // the fingers turned round
+      else {
+        peak = Math.max(peak, sm);
+        if (sm < peak * 0.5) trough = Math.min(trough, sm);                   // the push is fading
+        if (trough < Infinity && sm > Math.max(trough * 2.5, trough + 15)) { fired = false; acc = 0; }   // a new push inside the tail
+        else return;
+      }
+    }
+    if (acc * dy < 0) acc = 0;
+    acc += dy;
+    if (Math.abs(acc) >= 30) { fired = true; dirF = acc > 0 ? 1 : -1; peak = sm; trough = Infinity; acc = 0; go(dirF); }
+  }, { passive: true });
+  let ty = null;
+  window.addEventListener('touchstart', (e) => { ty = e.touches.length === 1 ? e.touches[0].clientY : null; }, { passive: true });
+  window.addEventListener('touchend', (e) => {
+    if (ty === null) return;
+    const dy = ty - e.changedTouches[0].clientY; ty = null;
+    if (Math.abs(dy) > 36) go(dy > 0 ? 1 : -1);
+  }, { passive: true });
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (cur === 7 && !moving) {                               // the terminal keeps the keys for its fields; Escape leaves it, any key finishes the typing
+      if (e.key === 'Escape') { e.preventDefault(); termLeave(); } else if (e.key === 'Enter' && !e.repeat && termDone()) { e.preventDefault(); termClose(); } else if (e.key === 'ArrowUp' && termAtEnd()) { e.preventDefault(); termBack(); } else if (termTalking()) termFast = true;
+      return;
+    }
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const onControl = e.target && /^(A|BUTTON)$/.test(e.target.tagName);
+    if (e.key === 'ArrowDown' || e.key === 'PageDown' || (e.key === ' ' && !onControl)) { e.preventDefault(); go(1); }
+    else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); go(-1); }
+    else if (e.key === 'Home') { e.preventDefault(); touched = true; if (cur !== 0 || moving) jump(0); }
+    else if (e.key === 'End') { e.preventDefault(); touched = true; if (cur !== LAST || moving) jump(LAST); }
+  });
+  document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => {
+    const k = Number(b.getAttribute('data-go'));
+    touched = true;
+    if (k === cur && !moving) { if (k === LAST && b.hasAttribute('data-cta')) cross(); return; }
+    if (moving) jump(k);
+    else if (isSvc(cur) && isSvc(k)) start(k > cur ? 1 : -1, { seq: [], to: k });   // from one service to another: same shot, the title changes
+    else if (Math.abs(k - cur) === 1) go(k - cur);
+    else jump(k);
+  }));
+  // the button of the last step: without script it is a plain e-mail link; with it, we cross the horizon first
+  $('crossbtn').addEventListener('click', (e) => { if (cross() || moving || !ADDRESS) e.preventDefault(); });
+  // the legal notice: while it is open, the page behind it hears nothing
+  const sheet = $('legal');
+  ['wheel', 'touchstart', 'touchend', 'keydown', 'pointerdown', 'click'].forEach((n) => sheet.addEventListener(n, (e) => e.stopPropagation()));
+  document.querySelectorAll('[data-legal]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); if (sheet.showModal) sheet.showModal(); else sheet.setAttribute('open', ''); sheet.scrollTop = 0; }));
+  sheet.addEventListener('close', () => { if (cur === 7 && on && T[pos] && T[pos].ask) { try { fieldOf(T[pos]).focus({ preventScroll: true }); } catch (e) { /* no focus */ } } });   // the terminal gets the keyboard back
+  // on the first screen a click or a tap anywhere also starts the film
+  $('stage').addEventListener('click', (e) => { if (isLogo(cur) && !moving && !(e.target.closest && e.target.closest('a,button'))) go(1); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) vL.pause(); else if (resting()) playLoop(); });
+
+  // ---------- start ----------
+  logoAt(0);
+  tiRest(0);
+  setStep(0);
+  arm(leaving(0));
+  if (!introStart()) alone(5600);
+})();
+</script>
 </body>
 </html>
