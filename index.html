@@ -405,6 +405,14 @@ body:not([data-step="0"]) #head{opacity:1;visibility:visible;transition:opacity 
 /* the history stays readable: the six lines above the one being written are plain, then it fades over four lines, high up */
 #tu p{opacity:.16} #tu p:nth-last-child(-n+10){opacity:.24} #tu p:nth-last-child(-n+9){opacity:.32} #tu p:nth-last-child(-n+8){opacity:.42} #tu p:nth-last-child(-n+7){opacity:.52} #tu p:nth-last-child(-n+6){opacity:.62}
 #tu p.keep{opacity:1}                                           /* the instruction of the step being filled in stays lit, however many lines are written under it */
+/* what to press and what to type while the project is being described: right under the line being written, next to the eyes */
+#tg{position:relative;margin-top:.9em;padding-bottom:.9em;color:var(--soft)}
+#tg p{width:max-content;max-width:calc(50vw + min(100vw - 48px,36ch)/2 - 24px);line-height:2}
+#tg .key{display:inline-block;position:relative;padding:0 .6ch;line-height:1.5;background:var(--ink);color:#000}
+#tg .key::after{content:"";position:absolute;inset:-.25em -.6ch}   /* a finger needs more than the letters */
+#tg .key:focus-visible{outline:none;border-radius:0;background:#FFFFFF;box-shadow:0 0 0 2px #000,0 0 0 3px #FFFFFF}
+@media (hover:hover) and (pointer:fine){#tg .key:hover{background:#FFFFFF;box-shadow:0 0 0 2px #000,0 0 0 3px #FFFFFF}}
+@media (max-width:371px){#tg .w1{display:none}} @media (max-width:335px){#tg .w2{display:none}}   /* each of the two stays on one line */
 #td{position:absolute;left:0;right:0;top:100%;color:var(--soft)}   /* the lines after the one being changed, when the visitor has gone back up */
 #td p{opacity:.24} #td p:nth-child(-n+8){opacity:.42} #td p:nth-child(-n+6){opacity:.62}
 /* an answer the mouse can take back up to change it: lit while the pointer is on its line (the script says which one: the unseen
@@ -434,11 +442,15 @@ body:not([data-step="0"]) #head{opacity:1;visibility:visible;transition:opacity 
       <input class="ghost" id="f-name" name="name" type="text" autocomplete="name" enterkeyhint="next" aria-label="Your name" hidden>
       <input class="ghost" id="f-mail" name="email" type="text" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" aria-label="Your e-mail address" hidden>
       <input class="ghost" id="f-proj" name="project" type="text" autocomplete="off" enterkeyhint="next" aria-label="Name of your project" hidden>
-      <input class="ghost" id="f-item" name="point" type="text" autocomplete="off" enterkeyhint="enter" aria-label="Description of your project, one point per line. Enter starts a new point; write continue to go to the next step." hidden>
+      <input class="ghost" id="f-item" name="point" type="text" autocomplete="off" enterkeyhint="enter" aria-label="Description of your project, one point per line. Press Enter for a new point. When you are done, type continue, or press Enter on an empty line." hidden>
       <input class="ghost" id="f-att" name="attach" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" aria-label="Attach documents? Answer yes or no." hidden>
       <input id="f-files" name="attachments" type="file" multiple tabindex="-1" aria-hidden="true">
-      <input class="ghost" id="f-ok" name="send" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Send the data? Answer yes or no." hidden>
+      <input class="ghost" id="f-ok" name="send" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="Send your project to Horizon Line Solutions? Answer yes or no." hidden>
     </form>
+    <div id="tg" hidden>
+      <p>press <button class="key pr" id="k-enter" type="button" tabindex="-1">enter</button> for a new <span class="w1">bullet </span>point</p>
+      <p><span id="tgv">type</span> <button class="key pr" id="k-go" type="button">continue</button> for <span class="w2">the </span>next step</p>
+    </div>
     <div id="td" aria-hidden="true"></div>
     <p id="th" class="sr" role="status"></p>
   </div>
@@ -1384,14 +1396,14 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
   const ADDRESS = 'spaceship@horizonlinesolutions.ch';
   const TRIAL = !FORM_TO && !ADDRESS;               // nothing can be sent yet: the terminal is a simulation, and says so before the first question and at the end
   const SAY = ['horizon line crossed', 'retrieving data', 'opening new session', 'project launched; connecting'].concat(TRIAL ? ['simulation mode: nothing you type is sent. we open for real projects soon'] : []);
-  const DESC = 'project description [enter for new bullet point, write {continue} for next step]';
+  const DESC = 'project description';
   const ASK = {                                    // what the visitor fills in: the real (unseen) field, and what stands before the answer
     name: ['f-name', 'user name > '], mail: ['f-mail', 'email > '], proj: ['f-proj', 'project name > '],
-    item: ['f-item', '> '], att: ['f-att', 'attach documents? [yes/no] > '], ok: ['f-ok', 'send data? [yes/no] > ']
+    item: ['f-item', '> '], att: ['f-att', 'attach documents? [yes/no] > '], ok: ['f-ok', 'send your project to us? [yes/no] > ']
   };
-  const GO = /^\{?\s*continue\s*\}?$/i;            // "continue", written with or without its braces
+  const GO = /^[^a-z]*(?:(?:type|write|press|enter|click|tap)[^a-z]+)?continuer?[^a-z]*$/i;   // "continue", however it is dressed: quotes, braces, a full stop, "type continue"
   const MAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const term = $('term'), tl = $('tl'), tp = $('tp'), te = $('te'), tc = $('tc'), tk = $('tk'), tr = $('tr'), tu = $('tu'), td = $('td'), th = $('th');
+  const term = $('term'), tl = $('tl'), tp = $('tp'), te = $('te'), tc = $('tc'), tk = $('tk'), tr = $('tr'), tu = $('tu'), td = $('td'), th = $('th'), tg = $('tg');
   const fields = Object.keys(ASK).map((a) => $(ASK[a][0]));
   const touchy = window.matchMedia('(pointer: coarse)');
   // T: the lines so far, each { say: text } (the computer) or { ask: kind, v: answer } (the visitor); pos: the line being written;
@@ -1449,7 +1461,7 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     slide(dir, Math.abs(tu.offsetHeight - h0));
     on = !!l.ask;
     fields.forEach((g) => { g.hidden = !(on && g === fieldOf(l)); });
-    tl.classList.toggle('q', on); tl.classList.toggle('b', l.ask === 'item');
+    tl.classList.toggle('q', on); tl.classList.toggle('b', l.ask === 'item'); tg.hidden = l.ask !== 'item' || (!!T[k + 1] && T[k + 1].ask === 'item');   // back on a point that has others after it, Enter only goes down to the next
     if (!on) return;
     const g = fieldOf(l);
     if (l.ask === 'item') g.value = l.v; else l.v = g.value;     // the points share one field; the other answers live in their own
@@ -1504,7 +1516,7 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     termFast = false; sending = false; closing = false; T = []; pos = 0; on = false;
     $('f-ok').value = ''; $('f-att').value = ''; $('f-item').value = ''; $('tx').style.visibility = ''; files = [];
     tu.textContent = td.textContent = ''; line('', '', ''); th.textContent = '';
-    tl.classList.remove('q', 'b', 'w');
+    tl.classList.remove('q', 'b', 'w'); tg.hidden = true;
     fields.forEach((g) => { g.hidden = true; });
     (async () => {
       if (!reduce.matches) await pause(500);                      // black for a moment
@@ -1534,7 +1546,7 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     if ((l.ask === 'ok' || l.ask === 'att') && !/^(y|yes|n|no)$/i.test(v)) { refuse('yes or no, please'); return false; }
     return true;
   };
-  // The last question is answered: the lines go up. With "yes" the data leaves: the line says "sending data" and the computer
+  // The last question is answered: the lines go up. With "yes" the project leaves: the line says "sending your project" and the computer
   // thinks at its end, two rounds, or until the answer is back when the data has to travel (FORM_TO; half a minute at most). Then the
   // same line says how it ended, and how to close the terminal: Enter, or a tap where there is no keyboard.
   const CLOSE = touchy.matches ? ' [tap to close terminal]' : ' [press enter to close terminal]';
@@ -1568,13 +1580,13 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
         openHref('mailto:' + ADDRESS + '?subject=' + encodeURIComponent('New project: ' + proj) + '&body=' + encodeURIComponent(body));
       }
       sending = true;                                             // no way back up while the data is on its way
-      const BUSY = TRIAL ? 'simulating transfer' : mailed ? 'preparing e-mail' : 'sending data';
+      const BUSY = TRIAL ? 'simulating transfer' : mailed ? 'preparing e-mail' : 'sending your project';
       await write(alive, BUSY);
       for (let n = 0; alive() && (n < 6 || (!back && n < most)); n++) { dotAt(BUSY, n); await (back ? nap(DOT) : pause(DOT)); }
       if (!back && leave) leave();
       if (mine === sendTok) sending = false;
       if (!alive()) return;
-      text = !ok ? 'not sent' + (why ? ': ' + why : '') + '. please ' + (ADDRESS ? 'write to ' + ADDRESS : 'try again later') : TRIAL ? 'simulation complete: nothing was sent' : mailed ? 'e-mail ready: press send in your mail app' : 'data sent';
+      text = !ok ? 'not sent' + (why ? ': ' + why : '') + '. please ' + (ADDRESS ? 'write to ' + ADDRESS : 'try again later') : TRIAL ? 'simulation complete: nothing was sent' : mailed ? 'e-mail ready: press send in your mail app' : 'project sent';
     }
     fin.say = text + CLOSE;
     await write(alive, fin.say);
@@ -1631,6 +1643,16 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     if (o < 0) o = T.push({ ask: 'ok', v: '' }) - 1;
     place(o, 1);
   };
+  // On from the description to the documents. A line with nothing on it goes away then, unless it is the only one: it is where a
+  // visitor who comes back can still write.
+  const points = () => T.filter((x) => x.ask === 'item').length;
+  const onward = () => {
+    if (!T[pos].v.trim() && points() > 1) T.splice(pos, 1);
+    keep();
+    let o = T.findIndex((x) => x.ask === 'att');
+    if (o < 0) o = T.push({ ask: 'att', v: '' }) - 1;
+    place(o, 1);
+  };
   // Enter: the answer is kept and the talk goes straight on (no dots after what the visitor has typed), with new lines when it has
   // not been there yet
   const termNext = () => {
@@ -1641,15 +1663,11 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     if (l.ask === 'ok') { termSend(/^y/i.test(v)); return; }
     if (l.ask === 'att') { termAttach(/^y/i.test(v)); return; }
     if (l.ask === 'item') {
-      if (GO.test(v)) {                                           // "continue": on to the documents
-        keep();
-        let o = T.findIndex((x) => x.ask === 'att');
-        if (o < 0) o = T.push({ ask: 'att', v: '' }) - 1;
-        place(o, 1);
-        return;
-      }
-      if (!v) {                                                   // nothing written: a point that was emptied goes away, the last line waits
+      if (GO.test(v)) { onward(); return; }
+      if (!v) {                                                   // nothing written: a point that was emptied goes away; after the last point, Enter goes on
         if (n >= 0 && T[n].ask === 'item') { T.splice(pos, 1); keep(); place(pos, 0); }
+        else if (items().length) onward();
+        else refuse('a few words, please');
         return;
       }
       if (n < 0 || T[n].ask !== 'item') { T.splice(pos + 1, 0, { ask: 'item', v: '' }); n = pos + 1; }   // a new point after this one
@@ -1689,7 +1707,7 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     }
     if (!valid(l)) return;
     if (l.ask === 'att' && /^n/i.test(l.v.trim()) && files.length) { termAttach(false); return; }   // the answer was changed to no: the files go
-    if (l.ask === 'item' && !l.v.trim()) { T.splice(pos, 1); keep(); place(pos, 0); return; }   // a point that was emptied goes away
+    if (l.ask === 'item' && !l.v.trim() && points() > 1) { T.splice(pos, 1); keep(); place(pos, 0); return; }   // a point that was emptied goes away
     place(n, 0);
   };
   // The mouse, and the finger. A press on an answer that is already there makes it the line being written, to change it, with the
@@ -1774,6 +1792,22 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     });
   });
   $('tf').addEventListener('submit', (e) => { e.preventDefault(); termNext(); });
+  // the two words under the line. "enter" is the Enter key; "continue" is the word itself, on a line of its own: what is written on
+  // the line stays a point (not the first letters of "continue", when the visitor was typing it)
+  if (touchy.matches) $('tgv').textContent = 'tap';
+  tg.addEventListener('mousedown', (e) => e.preventDefault());    // the field keeps the keys, and a phone its keyboard
+  $('k-enter').addEventListener('click', () => {
+    if (!on || !T[pos] || T[pos].ask !== 'item') return;
+    if (T[pos].v.trim()) termNext(); else echo();
+    try { fieldOf(T[pos]).focus({ preventScroll: true }); } catch (e) { /* no focus */ }
+  });
+  $('k-go').addEventListener('click', () => {
+    const l = T[pos];
+    if (!on || !l || l.ask !== 'item') return;
+    const v = l.v.trim().toLowerCase();
+    if (v.length > 2 && 'continue'.indexOf(v) === 0) l.v = '';
+    onward();
+  });
   const onButton = (e) => !!(e.target && e.target.closest && e.target.closest('button'));
   term.addEventListener('pointerdown', (e) => {
     ptr = e.pointerType || 'mouse';
