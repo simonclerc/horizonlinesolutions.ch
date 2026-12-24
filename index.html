@@ -151,7 +151,7 @@ window.hlsFilms = (function () {
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A black hole surrounded by golden light, above the name Horizon Line Solutions">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Horizon Line Solutions","url":"https://horizonlinesolutions.ch/","logo":"https://horizonlinesolutions.ch/icon-512.png","description":"Horizon Line Solutions designs and builds mobile apps, websites and web tools in Switzerland. We bend complexity into clarity.","areaServed":"CH"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Horizon Line Solutions","url":"https://horizonlinesolutions.ch/","logo":"https://horizonlinesolutions.ch/icon-512.png","email":"spaceship@horizonlinesolutions.ch","description":"Horizon Line Solutions designs and builds mobile apps, websites and web tools in Switzerland. We bend complexity into clarity.","areaServed":"CH"}</script>
 <style>
 @font-face{font-family:'Cormorant Garamond';font-weight:300;font-style:normal;font-display:swap;src:url(f/cormorant-garamond-latin-300-normal.woff2) format('woff2')}
 @font-face{font-family:'Cormorant Garamond';font-weight:400;font-style:normal;font-display:swap;src:url(f/cormorant-garamond-latin-400-normal.woff2) format('woff2')}
@@ -188,7 +188,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </style>
 </head>
 <body data-step="0">
-<noscript><style>html,body{height:auto;overflow:auto}#stage{display:none}</style><main style="max-width:60ch;margin:0 auto;padding:48px 24px;font:400 17px/1.6 Inter,sans-serif;color:#CFC8BC"><h1 style="font:300 44px/1.1 'Cormorant Garamond',serif;color:#F4F1EA">Horizon Line Solutions</h1><p>We bend complexity into clarity.</p><h2 style="color:#F4F1EA">Mobile apps</h2><p>iPhone, iPad and Android apps that feel native from the first tap: designed, built and published to the stores.</p><h2 style="color:#F4F1EA">Websites</h2><p>Fast, cinematic websites that make the first impression count and hold up on every screen.</p><h2 style="color:#F4F1EA">Web apps &amp; tools</h2><p>Dashboards, booking and billing tools, internal platforms: one clear place to work instead of ten scattered apps.</p><p>We open for new projects soon.</p></main></noscript>
+<noscript><style>html,body{height:auto;overflow:auto}#stage{display:none}</style><main style="max-width:60ch;margin:0 auto;padding:48px 24px;font:400 17px/1.6 Inter,sans-serif;color:#CFC8BC"><h1 style="font:300 44px/1.1 'Cormorant Garamond',serif;color:#F4F1EA">Horizon Line Solutions</h1><p>We bend complexity into clarity.</p><h2 style="color:#F4F1EA">Mobile apps</h2><p>iPhone, iPad and Android apps that feel native from the first tap: designed, built and published to the stores.</p><h2 style="color:#F4F1EA">Websites</h2><p>Fast, cinematic websites that make the first impression count and hold up on every screen.</p><h2 style="color:#F4F1EA">Web apps &amp; tools</h2><p>Dashboards, booking and billing tools, internal platforms: one clear place to work instead of ten scattered apps.</p><p>Start your project: <a style="color:#E8B270" href="mailto:spaceship@horizonlinesolutions.ch">spaceship@horizonlinesolutions.ch</a></p></main></noscript>
 <div id="stage">
 
 <style>
@@ -334,7 +334,7 @@ body[data-step="1"] #veil{opacity:1}
     <div class="r">
       <h2 id="t5">CROSS THE HORIZON</h2>
       <p class="k and">AND</p>
-      <div class="gow"><a class="go" id="crossbtn" href="#" role="button"><canvas id="halo" aria-hidden="true"></canvas><span>START YOUR PROJECT</span></a></div>
+      <div class="gow"><a class="go" id="crossbtn" href="mailto:spaceship@horizonlinesolutions.ch"><canvas id="halo" aria-hidden="true"></canvas><span>START YOUR PROJECT</span></a></div>
     </div>
   </section>
 </div>
@@ -482,12 +482,13 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
 <button class="lgl pr" id="lgl5" data-legal type="button">LEGAL</button>
 <dialog id="legal" aria-labelledby="lg1"><div class="in">
   <h2 id="lg1">Legal notice</h2>
-  <p>Horizon Line Solutions<br>Simon Clerc<br>Switzerland</p>
-  <p>Our contact address will be added here shortly.</p>
+  <p>Horizon Line Solutions<br>Simon Clerc<br>Switzerland<br><a href="mailto:spaceship@horizonlinesolutions.ch">spaceship@horizonlinesolutions.ch</a></p>
   <h2>Your data</h2>
-  <p>The project form is a simulation for now. Nothing you type is sent to us or stored, and the documents you choose stay on your device.</p>
-  <p>This website is hosted by GitHub (United States), which records the IP addresses of visitors for security.</p>
+  <p>We only receive what you write in the project form: your name, your e-mail address, the name and the description of your project, and the documents you attach. Nothing leaves before you answer &ldquo;yes&rdquo; to the last question.</p>
+  <p>We use it to answer you and to prepare your project, for nothing else, and we keep it only as long as we need it for that. We never sell it.</p>
+  <p>Your answers and documents go straight to our own server. That server and our e-mail are both hosted by Infomaniak in Switzerland. This website is hosted by GitHub (United States), which records the IP addresses of visitors for security.</p>
   <p>No cookies, no analytics, no advertising. Your browser keeps a copy of the films of this page, so that your next visit starts at once.</p>
+  <p>You can ask us at any time what we hold about you, and have it corrected or deleted: write to <a href="mailto:spaceship@horizonlinesolutions.ch">spaceship@horizonlinesolutions.ch</a>.</p>
   <form method="dialog"><button class="pr">Close</button></form>
 </div></dialog>
 <nav id="dots" aria-label="Steps">
@@ -1379,8 +1380,8 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
   // visitor writes "continue"), documents to attach or not, and a last question, yes or no, before anything is sent. The talk is kept as a list of lines, T,
   // which grows as it goes. The line being written never moves; the lines before it are stacked above, the lines after it (when the
   // visitor has gone back up, with the arrows or the mouse) under it.
-  const FORM_TO = '';                              // address of a form service, when there is one; empty: nothing is sent in the preview, and on the site itself the message is prepared in the visitor's mail app
-  const ADDRESS = '';
+  const FORM_TO = 'https://admin.horizonlinesolutions.ch/projet';                              // address of a form service, when there is one; empty: nothing is sent in the preview, and on the site itself the message is prepared in the visitor's mail app
+  const ADDRESS = 'spaceship@horizonlinesolutions.ch';
   const TRIAL = !FORM_TO && !ADDRESS;               // nothing can be sent yet: the terminal is a simulation, and says so before the first question and at the end
   const SAY = ['horizon line crossed', 'retrieving data', 'opening new session', 'project launched; connecting'].concat(TRIAL ? ['simulation mode: nothing you type is sent. we open for real projects soon'] : []);
   const DESC = 'project description [enter for new bullet point, write {continue} for next step]';
@@ -1548,14 +1549,17 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
     let text = 'nothing sent';
     if (yes) {
       const name = $('f-name').value.trim(), mail = $('f-mail').value.trim(), proj = $('f-proj').value.trim(), list = items();
-      let ok = true, back = true, mailed = false;
+      let ok = true, back = true, mailed = false, why = '', most = 75, leave = null;
       if (FORM_TO) {
         ok = false; back = false;
         const data = new FormData();                               // the files travel with the answers
         data.append('fi-sender-fullName', name); data.append('fi-sender-email', mail); data.append('fi-text-project', proj); data.append('fi-text-description', list.map((v) => '- ' + v).join('\n'));
         files.forEach((f, i) => data.append('fi-file-document' + (i + 1), f, f.name));
-        fetch(FORM_TO, { method: 'POST', headers: { Accept: 'application/json' }, body: data })
-          .then((r) => { ok = r.ok; }, () => { ok = false; }).then(() => { back = true; });
+        const ctl = window.AbortController ? new AbortController() : null;
+        most = 75 + Math.ceil(files.reduce((x, f) => x + f.size, 0) / 50000); leave = () => { if (ctl) ctl.abort(); };
+        fetch(FORM_TO, { method: 'POST', headers: { Accept: 'application/json' }, body: data, signal: ctl ? ctl.signal : undefined })
+          .then((r) => r.json().catch(() => ({})).then((j) => { ok = r.ok && j.ok !== false; why = String(j.error || '').toLowerCase().split('. ')[0].replace(/[.\s]+$/, ''); }))
+          .catch(() => { ok = false; }).then(() => { back = true; });
       } else if (ADDRESS && /(^|\.)horizonlinesolutions\.ch$/.test(window.location.hostname)) {
         // on the site itself, as long as no form service has been chosen: an e-mail, ready to be sent (in the preview nothing is sent and nothing opens).
         // a prepared e-mail cannot carry files: it can only name them, for the visitor to attach by hand
@@ -1566,10 +1570,11 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
       sending = true;                                             // no way back up while the data is on its way
       const BUSY = TRIAL ? 'simulating transfer' : mailed ? 'preparing e-mail' : 'sending data';
       await write(alive, BUSY);
-      for (let n = 0; alive() && (n < 6 || (!back && n < 75)); n++) { dotAt(BUSY, n); await (back ? nap(DOT) : pause(DOT)); }
+      for (let n = 0; alive() && (n < 6 || (!back && n < most)); n++) { dotAt(BUSY, n); await (back ? nap(DOT) : pause(DOT)); }
+      if (!back && leave) leave();
       if (mine === sendTok) sending = false;
       if (!alive()) return;
-      text = !ok ? 'not sent. please ' + (ADDRESS ? 'write to ' + ADDRESS : 'try again later') : TRIAL ? 'simulation complete: nothing was sent' : mailed ? 'e-mail ready: press send in your mail app' : 'data sent';
+      text = !ok ? 'not sent' + (why ? ': ' + why : '') + '. please ' + (ADDRESS ? 'write to ' + ADDRESS : 'try again later') : TRIAL ? 'simulation complete: nothing was sent' : mailed ? 'e-mail ready: press send in your mail app' : 'data sent';
     }
     fin.say = text + CLOSE;
     await write(alive, fin.say);
@@ -1614,9 +1619,9 @@ body[data-step="5"] #lgl5{opacity:1;visibility:visible;transition:opacity 900ms 
       await write(alive, OPEN);
       for (let n = 0; alive() && (n < 3 || !back); n++) { dotAt(OPEN, n); await pause(DOT); }
       if (!alive()) return;
-      const heavy = list && (list.length > 20 || list.reduce((x, f) => x + f.size, 0) > 24.5e6);   // more than can be sent
+      const heavy = list && (list.length > 20 || list.some((f) => f.size > 26214400) || list.reduce((x, f) => x + f.size, 0) > 78e6);   // more than the admin takes (upload_max_filesize 25M, post_max_size 80M, 20 files)
       if (list && !heavy) files = list;                           // the explorer closed with nothing chosen: what was attached before stays
-      T.splice(a + 2, 0, { say: (heavy ? 'too much: 20 files and 25 MB at most. ' : '') + filesLine(), att: true });
+      T.splice(a + 2, 0, { say: (heavy ? 'too much: 20 files, 25 MB each and 80 MB in all at most. ' : '') + filesLine(), att: true });
       place(a + 2, 1); line('', '', '');
       await write(alive, T[a + 2].say);
       if (alive()) await nap(450);
